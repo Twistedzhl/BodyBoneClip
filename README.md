@@ -8,10 +8,19 @@ A BepInEx plugin for **Koikatsu / CharaStudio** that captures one character's *s
 
 ---
 
+## Why it exists
+
+Copying one character onto another used to take **three plugins and three windows** — a body clipboard, an ABMX bone clipboard and a material clipboard. You would open the body window, apply, close it, open the bone window, apply, then do materials. BB Clip merges all of that into **one window, one snapshot, one apply**.
+
+It does not force you to "all or nothing" either: the tick boxes let you apply a single part on its own (a character's legs are already great — take only those), or **combine** several passes, e.g. sliders from one snapshot and bones from another.
+
+---
+
 ## Contents
 
 | | |
 |---|---|
+| [Why it exists](#why-it-exists) | three plugins, three windows → one |
 | [Features](#features) | what the plugin copies, and how the tick boxes behave |
 | [Screenshots](#screenshots) | Chinese UI, English UI, rule reference |
 | [Install](#install) | requirements and where the files go |
@@ -36,6 +45,8 @@ A BepInEx plugin for **Koikatsu / CharaStudio** that captures one character's *s
 
 Ticked = captured **and** replaced. Unticked = the target is not touched at all (not even cleared).
 
+The regions were narrowed by actual use: the body does not need to be sliced finer than the areas that are edited independently, so what is left are the main regions the game itself exposes (torso, waist/hips, legs, bust, height, head size), plus head/mouth/colors/materials. Each group also has its own live slider pair where that makes sense — see below.
+
 **Two data types, orthogonal to the groups:**
 
 - `sliders (body)` — shape sliders, colors, skin details, bust physics (the numbers inside `ChaFileBody` / `ChaFileFace`)
@@ -43,19 +54,29 @@ Ticked = captured **and** replaced. Unticked = the target is not touched at all 
 
 Sliders only reproduces the old *Body Clip* workflow; bones only reproduces the old *ABMX Clip*; both (the default) replaces them together. A data type that is **not** ticked is neither cleared nor written.
 
+Because the two are separate, **mixing is possible**: apply a body-only snapshot, then a bones-only snapshot on top of it (or the other way round) — the second pass leaves the first one's data alone.
+
 **Full apply (off by default).** Off: inside the selection only the bones the snapshot really holds are replaced — bones the snapshot never mentions keep their values (an old or partial snapshot must not silently delete somebody's modded bones). On: the selection matches the snapshot exactly, so bones the snapshot lacks are reset to default.
+
+In other words: **incremental = compose** (stack data from several characters), **full = 1:1 restore** (rebuild the character exactly as the snapshot holds it).
 
 **Material handling with a texture policy.**
 
-- `MainTex` / `overtex` — whether an apply writes the matching textures
-- `eye mainovertex` — whether the eye materials' own textures travel (off by default: pupils/sclera are part of a character's identity)
-- **incremental** (default) vs **full replace** materials — incremental only replaces the MaterialEditor entries the snapshot actually carries and keeps the target's own edits/textures; full replace clears every ME edit of the selected materials first
+- `MainTex` / `overtex` — whether an apply writes the matching textures. Turn these off when the source and the target are different *kinds* of character: a **head-mod / custom-head card** and a normal card do not share the same texture layout, so copying textures across them breaks the face instead of improving it.
+- `eye mainovertex` — whether the eye materials' own textures travel (**off by default**). In practice what people adjust on the eyes is brightness / parameters; copying the pupil and sclera textures across characters means wearing somebody else's eyes, so the textures stay put.
+- **incremental** (default) vs **full replace** materials — incremental only replaces the MaterialEditor entries the snapshot actually carries and keeps the target's own edits/textures; full replace clears every ME edit of the selected materials first.
+
+The incremental mode is not just "safer" — it is the only correct choice for cards that rely on their own `_AlphaMask` to prevent clipping: the target keeps its mask (and every other texture it already has an image for), and the snapshot only fills the gaps.
 
 A backup is **always complete**: the switches above only decide what an apply writes.
 
-**Reload after apply (on by default, ~1.5 s).** Koikatsu needs one full read before materials, derived textures and bones really take effect. The plugin saves the character to a temporary card (no PNG preview), reads it straight back and deletes it — the same as manually exporting and loading again.
+**Reload after apply (on by default, ~1.5–2 s).** Koikatsu needs one full read before materials, derived textures and bones really take effect. The plugin saves the character to a temporary card (no PNG preview), reads it straight back and deletes it — the same as manually exporting and loading again.
+
+It also cures a Studio-only symptom that is easy to mistake for a broken plugin: after an apply some bones end up **bound to nothing and cannot even be found in KKPE** — one reload makes them normal again (the J694 backup plugin shows exactly the same behaviour). Leave the auto reload on, or press `Reload` / 重读人物 whenever the screen looks stale.
 
 **Live sliders for 身高 / 头部大小.** Both are single global numbers, so each gets a slider that writes through immediately. The **Default** button restores *the value the card was read with* (recorded at Maker card load / Studio scene load), not the game default 0.5 — after applying somebody else's data that is the only meaningful way back.
+
+In Studio this also covers the "replace a character" case: pick a character, press Default, and the height / head size go back to **the scene card author's values**. The two sliders also re-read themselves when a character is replaced in place (they used to keep showing the previous character's numbers — fixed 2026-11-30).
 
 **Snapshot library.**
 
@@ -67,6 +88,8 @@ A backup is **always complete**: the switches above only decide what an apply wr
 - atomic saves with a `.bak` fallback; a failed save rolls back the in-memory change instead of pretending to succeed
 
 **Rule reference panel.** One collapsed toggle opens a ~300-line reference of exactly which slider indices, bone keywords and materials each group owns — generated from the same tables the engine uses, so it cannot drift from the implementation. Available in both languages.
+
+It is also a **data reference**: the list is a genuine full enumeration (every body/face slider index with its name, every bone keyword rule, every material name), so the previous clipboards' "something is missing" feeling can be checked against it — and anyone writing a Koikatsu plugin can use the same tables instead of re-deriving them.
 
 ---
 
