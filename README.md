@@ -218,6 +218,7 @@ The Python suite needs its console set to UTF-8 (`set PYTHONIOENCODING=utf-8`) b
 - A snapshot now also remembers the entry **name** (and the list category it came from) for every mod-range id, and the apply re-resolves the current id from that name, logging `nipId 100019856 → 100019560 (Gal nipples)`. If the entry is really gone the original id is written and a warning says the mod is probably uninstalled.
 - Covers the body texture ids (skin / detail / nipple / underhair / sunburn) and the 12 face texture ids (eyebrow, nose, eye white, highlights, eyelines, mole, lip line, head).
 - Old snapshots keep working unchanged (the new fields are simply empty, so they fall back to the stored number).
+- Verified on the user's install: a snapshot holding `nipId=100019856` (a previous launch's number) applies as `100019560`, which is where `Gal nipples` sat in that session; the log prints the mapping. The bust round trip A → B → B is bit-identical (`4=0.326 5=0.60 soft=0.10 weight=0.06`), and the in-game bust regression is 10/10.
 
 ### 1.3.2 — 2026-12-13
 - **Fix: bust "softness / weight" (柔软度 / 重量) were still reverted.** Pushup writes those two `ChaFileBody` fields from its own `BaseData`/`LoadedBaseData` in `MapBodyInfoToChaFile`, so the ten sliders matched the snapshot while the two physics values kept the target card's numbers (measured: 0.6645 / 0.6419 instead of 0.1 / 0.06). The apply now mirrors them into both Pushup datasets (and into the outfit data) and the self-check compares them as well.
