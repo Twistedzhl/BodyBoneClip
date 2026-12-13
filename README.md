@@ -192,7 +192,7 @@ Target framework is `net35` (Unity 5.6 / Mono), and the shared rule tables are c
 | Suite | What it covers | Result |
 |---|---|---|
 | `BodyBoneClipboard/tests/ClipGroupsTests` (`dotnet run -c Release`) | table-driven rules: group bits, bone keywords, material classification, help text ↔ tables, UI source invariants, slider baseline, reload hooks | **282 / 282** |
-| `BodyBoneClipboard/test_body_split.py` | engine/UI source assertions: part ranges, material policy, texture switches, slider wiring, Pushup cloth sync | **113 / 113** |
+| `BodyBoneClipboard/test_body_split.py` | engine/UI source assertions: part ranges, material policy, texture switches, slider wiring, Pushup cloth sync | **114 / 114** |
 | in-game bilingual acceptance (MCP, CharaStudio) | default language, cfg persistence, both help texts, capture + apply in both languages, library untouched | **42 / 42** |
 | in-game bust regression (MCP, CharaStudio) | chest A → chest B apply: 10/10 sliders equal the snapshot with and without the post-apply reload, softness/weight too, idempotent, Pushup data in step | **10 / 10** |
 

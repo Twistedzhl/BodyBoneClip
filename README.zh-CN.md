@@ -223,7 +223,7 @@ dotnet build BodyBoneClipboard/BodyBoneClipboard.csproj -c Release
 | 套件 | 覆盖内容 | 结果 |
 |---|---|---|
 | `BodyBoneClipboard/tests/ClipGroupsTests`（`dotnet run -c Release`） | 表驱动规则：分区位、骨骼关键字、材质分类、说明文本 ↔ 数据表、UI 源码不变量、拉条基准、重读钩子 | **282 / 282** |
-| `BodyBoneClipboard/test_body_split.py` | 引擎/UI 源码断言：分区范围、材质策略、贴图开关、拉条接线、Pushup 衣物同步 | **113 / 113** |
+| `BodyBoneClipboard/test_body_split.py` | 引擎/UI 源码断言：分区范围、材质策略、贴图开关、拉条接线、Pushup 衣物同步 | **114 / 114** |
 | 真机双语验收（MCP，CharaStudio） | 默认语言、cfg 持久化、中英两版说明、两种语言下的捕获与应用、库未被污染 | **42 / 42** |
 | 真机胸部回归（MCP，CharaStudio） | 胸型 A → B 应用：跳过重读/照常重读各一次都是 10/10 与快照一致、柔软度与重量同同步、幂等、Pushup 数据同步 | **10 / 10** |
 

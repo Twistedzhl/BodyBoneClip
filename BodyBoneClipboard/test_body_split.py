@@ -258,10 +258,17 @@ def main():
 
     # ---- P4j: 皮肤细节 id 写日志（「乳头类别未选择」的可诊断性，2026-11-03）----
     # 实测 mt_nip 列表里有 244 项，但 256 张健康卡用的 855 不在其中 ⇒ 该列表不能做硬门禁。
-    logids = re.search(r"private static void LogSkinDetailIds\(UnifiedSnapshot snap, bool colorBody\)", src)
+    logids = re.search(r"private static void LogSkinDetailIds\(UnifiedSnapshot snap, object cha, bool colorBody\)", src)
     check("P4j.skin_ids_logged", "应用后把皮肤细节 id 写进日志（不做存在性门禁）", True,
-          logids is not None and "LogSkinDetailIds(snap, colorBody);" in src,
+          logids is not None and "LogSkinDetailIds(snap, cha, colorBody);" in src,
           logids is not None)
+    # The logged id must be the one that actually went into the card, not the snapshot's number:
+    # mod-range ids are renumbered on every launch (2026-12-13 §102).
+    check("P4j2.log_ids_are_resolved", "日志里的 id 是解析后的（ChaListIds.Resolve），不是快照原值", True,
+          "int resolved = ChaListIds.Resolve(cha, snap, \"body\", BodyIntFields[i], v);" in src
+          and "BodyIntFields[i] + \"=\" + resolved" in src,
+          "int resolved = ChaListIds.Resolve(cha, snap, \"body\", BodyIntFields[i], v);" in src
+          and "BodyIntFields[i] + \"=\" + resolved" in src)
 
     # ---- P5: UI ----
     # The grid is now grouped so each family shares a row (2026-10-27):
