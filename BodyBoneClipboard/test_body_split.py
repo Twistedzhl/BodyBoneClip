@@ -409,9 +409,28 @@ def main():
           ("UnifiedEngine.SetLiveBodySlider" in ui
            and "internal static bool SetLiveBodySlider" in src))
 
+    # ---- 2026-12-13: Pushup「高级衣物推挤」会把胸型整具盖回去 ----
+    # 用户报「应用胸部没生效」：真机复现 写 0.73 → RecalculateBody → 读回 0.76，
+    # 因为 ClothData.UseAdvanced 会用衣服里存的 BodyData 覆盖 shapeValueBody[4..13]。
+    check("P9n.pushup_cloth_sync", "应用胸部时同步 Pushup 的 Advanced 衣物数据",
+          True, ("MirrorPushupClothData" in src
+                 and "UseAdvanced" in src
+                 and "SyncPushupClothData" in src
+                 and "BraDataDictionary" in src and "TopDataDictionary" in src),
+          ("MirrorPushupClothData" in src and "UseAdvanced" in src
+           and "SyncPushupClothData" in src))
+    check("P9n2.pushup_cloth_cfg", "衣物同步有 cfg 开关（默认开）",
+          True, ('Config.Bind("General", "SyncPushupClothData", true' in src),
+          'Config.Bind("General", "SyncPushupClothData", true' in src)
+    check("P9n3.pushup_verify_reported", "应用后回读并如实报告（不许静默）",
+          True, ("ReportPushupOverride" in src and "胸型" not in src.split("ReportPushupOverride")[0][-200:]),
+          "ReportPushupOverride" in src)
+    check("P9n4.pushup_resync_calls_cloth", "ResyncPushup 里调用衣物同步",
+          True, ("clothFixed = MirrorPushupClothData(pu, snap)" in src),
+          "clothFixed = MirrorPushupClothData(pu, snap)" in src)
+
     # (f) head size is its own body part, and the neck moved to the head group
-    check("P9l.head_size_bit", "头部大小是独立的部位位（16）",
-          True, "public const int BodyPartHeadSize   = 16;" in groups_src,
+    check("P9l.head_size_bit", "头部大小是独立的部位位（16）",          True, "public const int BodyPartHeadSize   = 16;" in groups_src,
           "public const int BodyPartHeadSize   = 16;" in groups_src)
     # 2026-10-30: the ternary moved into a local so 其他 can be folded in afterwards;
     # the semantics (头部开关驱动颈部位) is unchanged and additionally covered by J16c/J16d/J16e.

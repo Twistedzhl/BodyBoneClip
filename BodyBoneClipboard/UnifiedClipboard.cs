@@ -45,11 +45,10 @@ namespace UnifiedClipboard
     public class UnifiedClipboardPlugin : BaseUnityPlugin
     {
         public const string GUID = "com.kk.unified.clipboard";
-        /// <summary>1.3.0 (2026-12-13): bilingual UI (Chinese default, ZH/EN switch in the window,
-        /// persisted to <c>General/Language</c>). 1.2.0 added per-snapshot data types
-        /// (滑块参数 / 骨骼), the independent eye-texture switch, the retired 「只套参数」 UI row
-        /// (config still read) and the log-dump button. 1.1.0 was the pre-datatypes baseline.</summary>
-        public const string Version = "1.3.0";
+        /// <summary>1.3.1 (2026-12-13): bust apply now also syncs Pushup's "advanced" per-outfit
+        /// cloth data, which otherwise overwrites shapeValueBody[4..13] with the outfit's own
+        /// BodyData and makes a bust apply look like a no-op. 1.3.0 was the bilingual UI.</summary>
+        public const string Version = "1.3.1";
 
         /// <summary>
         /// Display name, used everywhere the plugin identifies itself to the user (BepInEx log,
@@ -93,6 +92,10 @@ namespace UnifiedClipboard
         /// 快照没有的骨骼重置为默认（默认行为是保留，决策 D1）。默认关。</summary>
         internal static ConfigEntry<bool> FullApplyDataConfig;
         internal static bool FullApplyData;
+
+        /// <summary>2026-12-13: 应用胸部时是否同步 Pushup 的「高级」衣物推挤数据。
+        /// 衣物开了 Advanced 会把衣服里存的整具 BodyData 覆盖到滑块上，不同步就等于"应用胸部没生效"。</summary>
+        internal static ConfigEntry<bool> SyncPushupClothConfig;
 
         /// <summary>2026-12-13: UI language, "zh" (default) or "en". Switched from the window and
         /// persisted here; read by <see cref="Loc"/>.</summary>
@@ -162,6 +165,13 @@ namespace UnifiedClipboard
                 "UI language: zh (default) or en. Can be switched in the window.\n"
                 + "界面语言：zh（默认中文）或 en（英文），窗口左上角可切换。");
 
+            // 2026-12-13: Pushup 衣物推挤数据同步。默认开 —— 不同步时"应用胸部"会被衣服里的
+            // Advanced 数据整具覆盖，表现为胸部没生效（真机复现：写 0.73 读回 0.76）。
+            SyncPushupClothConfig = Config.Bind("General", "SyncPushupClothData", true,
+                "应用胸部时，同时把快照的胸部数值写进 Pushup 里开了「高级(Advanced)」的服装数据。\n"
+                + "不开的话，这类服装会把衣服里存的胸型覆盖回滑块上，看上去就是\"应用胸部没生效\"。\n"
+                + "只影响开了 Advanced 的那几套服装；其它服装的推挤设置不动。");
+
             string def = Path.Combine(Paths.GameRootPath, "UserData\\UnifiedClipboard");
             _libraryPath = Config.Bind("General", "LibraryPath", def,
                 "Folder used by Import/Export.");
@@ -174,6 +184,8 @@ namespace UnifiedClipboard
             MaterialSupport.IncrementalMaterials = IncrementalMaterialsConfig.Value;
             ReloadAfterApply = ReloadAfterApplyConfig.Value;
             FullApplyData = FullApplyDataConfig.Value;
+            if (!ReferenceEquals(SyncPushupClothConfig, null))
+                UnifiedEngine.SyncPushupClothData = SyncPushupClothConfig.Value;
             MaterialSupport.SetParameterOnlyText(ParameterOnlyMaterialsConfig.Value);
             // 旧「只套参数」名单仍在生效（UI 已不展示）：非默认值时必须可见，否则"为什么贴图没搬"
             // 只能靠翻 cfg 才能查出来。
@@ -212,6 +224,11 @@ namespace UnifiedClipboard
             {
                 FullApplyData = FullApplyDataConfig.Value;
                 Log.LogInfo("[Unified] FullApplyData = " + FullApplyDataConfig.Value);
+            };
+            SyncPushupClothConfig.SettingChanged += delegate
+            {
+                UnifiedEngine.SyncPushupClothData = SyncPushupClothConfig.Value;
+                Log.LogInfo("[Unified] SyncPushupClothData = " + SyncPushupClothConfig.Value);
             };
             ParameterOnlyMaterialsConfig.SettingChanged += delegate
             {
@@ -2982,12 +2999,99 @@ namespace UnifiedClipboard
                     MirrorPushup(cha, idx, val);
                 }
 
+                // 衣物「高级推挤」（ClothData.UseAdvanced）会把衣服里存的整具 BodyData 覆盖到
+                // 滑块上（CalculatePushFromClothes -> cData.CopyTo(CurrentPushupData) -> 
+                // MapBodyInfoToChaFile），于是刚写好的胸型立刻变回衣服里那份值 —— 真机复现：
+                // 写 0.73、RecalculateBody 后读回 0.76，而 BaseData 仍是 0.73。
+                // 只有把衣物数据一起同步，"应用胸部"才真正生效（2026-12-13）。
+                int clothFixed = 0;
+                if (SyncPushupClothData)
+                    clothFixed = MirrorPushupClothData(pu, snap);
+
                 try { Call(pu, "RecalculateBody", new object[] { true, false }); }
                 catch (Exception ex) { UnifiedClipboardPlugin.LogWarning("[Unified] Pushup RecalculateBody failed: " + ex.Message); }
 
-                UnifiedClipboardPlugin.Detail("[Unified] Pushup re-synced after reload (" + n + " bust sliders)");
+                UnifiedClipboardPlugin.Detail("[Unified] Pushup re-synced after reload (" + n + " bust sliders"
+                    + (clothFixed > 0 ? ", " + clothFixed + " cloth data sets" : "") + ")");
+
+                // 回读：Pushup 的推挤是设计行为（Firmness/Lift/Squeeze 会把值夹住），所以这里不强行
+                // 覆盖，而是如实报告"滑块≠快照"以及为什么，免得用户以为是插件没生效。
+                ReportPushupOverride(cha, snap, clothFixed);
             }
             catch (Exception ex) { UnifiedClipboardPlugin.LogWarning("[Unified] ResyncPushup failed: " + ex.Message); }
+        }
+
+        /// <summary>Whether to also rewrite Pushup's per-outfit cloth data (default on).
+        /// Only the entries that would otherwise override the body (UseAdvanced) are touched.</summary>
+        internal static bool SyncPushupClothData = true;
+
+        /// <summary>
+        /// Push the snapshot's bust values into the Pushup cloth data sets of EVERY outfit that
+        /// carries "advanced" pushup (UseAdvanced = true). Without this the outfit's own BodyData
+        /// wins over the sliders and a bust apply looks like a no-op.
+        /// Returns how many ClothData instances were updated.
+        /// </summary>
+        private static int MirrorPushupClothData(MonoBehaviour pu, UnifiedSnapshot snap)
+        {
+            int fixedCount = 0;
+            string[] names =
+            {
+                "Size", "VerticalPosition", "HorizontalAngle", "HorizontalPosition",
+                "VerticalAngle", "Depth", "Roundness", "AreolaDepth", "NippleWidth", "NippleDepth"
+            };
+            int[] bust = BustIndices;
+            int n = Math.Min(bust.Length, snap.BodySliders.Length);
+            foreach (string dictName in new[] { "BraDataDictionary", "TopDataDictionary" })
+            {
+                IDictionary dict = Get(pu, dictName) as IDictionary;
+                if (object.ReferenceEquals(dict, null)) continue;
+                foreach (DictionaryEntry entry in dict)
+                {
+                    object cloth = entry.Value;
+                    if (object.ReferenceEquals(cloth, null)) continue;
+                    object adv = Get(cloth, "UseAdvanced");
+                    if (!(adv is bool) || !(bool)adv) continue;    // only the overriders
+                    for (int k = 0; k < n; k++)
+                        Set(cloth, names[k], snap.BodySliders[bust[k]]);
+                    fixedCount++;
+                }
+            }
+            return fixedCount;
+        }
+
+        /// <summary>After a bust apply, compare the live sliders with the snapshot and explain any
+        /// difference caused by Pushup's clothing push-down (a designed feature, not a bug).</summary>
+        private static void ReportPushupOverride(ChaControl cha, UnifiedSnapshot snap, int clothFixed)
+        {
+            try
+            {
+                object body = Get(Get(cha.chaFile, "custom"), "body");
+                float[] cur = Get(body, "shapeValueBody") as float[];
+                if (object.ReferenceEquals(cur, null)) return;
+                int[] bust = BustIndices;
+                int diff = 0;
+                for (int i = 0; i < bust.Length; i++)
+                {
+                    int idx = bust[i];
+                    if (idx >= cur.Length || idx >= snap.BodySliders.Length) continue;
+                    if (Math.Abs(cur[idx] - snap.BodySliders[idx]) > 0.0005f) diff++;
+                }
+                if (diff == 0)
+                {
+                    if (clothFixed > 0)
+                        UnifiedClipboardPlugin.LogInfo("[Unified] Pushup 衣物推挤数据已同步（" + clothFixed
+                            + " 套服装），胸部数值与快照一致");
+                    return;
+                }
+                string msg = Loc.F(
+                    "胸部有 {0}/10 项与快照不同：Pushup 的衣物推挤按衣服的柔软度/托举/挤压设置重新计算了滑块"
+                    + "（这是 Pushup 的设计）。想要完全一致，请在 Pushup 面板把该服装的推挤设为中性，或关掉 Advanced。",
+                    "{0}/10 bust sliders differ from the snapshot: Pushup's clothing push recomputed them from the "
+                    + "outfit's firmness/lift/squeeze settings (by design). For an exact match, set that outfit's "
+                    + "pushup to neutral in the Pushup panel, or turn its Advanced mode off.", diff);
+                UnifiedClipboardPlugin.LogInfo("[Unified] " + msg);
+            }
+            catch (Exception ex) { UnifiedClipboardPlugin.LogWarning("[Unified] pushup report failed: " + ex.Message); }
         }
 
         /// <summary>Write one named Pushup BodyData field; tolerates a build without it.</summary>

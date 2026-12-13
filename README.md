@@ -78,6 +78,8 @@ It also cures a Studio-only symptom that is easy to mistake for a broken plugin:
 
 In Studio this also covers the "replace a character" case: pick a character, press Default, and the height / head size go back to **the scene card author's values**. The two sliders also re-read themselves when a character is replaced in place (they used to keep showing the previous character's numbers — fixed 2026-11-30).
 
+**Bust and the Pushup mod.** If the target's outfit uses Pushup's **Advanced** pushup, that outfit stores its own copy of the whole bust shape and re-writes `shapeValueBody[4..13]` from it — so a bust apply would look like it did nothing. BB Clip syncs the snapshot's ten bust values into every outfit that is in Advanced mode (cfg `SyncPushupClothData`, on by default), and afterwards **reads the sliders back**: if they still differ (Pushup's firmness/lift/squeeze push-down is a designed feature, not a bug) the log says exactly that instead of staying silent.
+
 **Snapshot library.**
 
 - capture with an optional name (empty = automatic "character + time")
@@ -190,8 +192,9 @@ Target framework is `net35` (Unity 5.6 / Mono), and the shared rule tables are c
 | Suite | What it covers | Result |
 |---|---|---|
 | `BodyBoneClipboard/tests/ClipGroupsTests` (`dotnet run -c Release`) | table-driven rules: group bits, bone keywords, material classification, help text ↔ tables, UI source invariants, slider baseline, reload hooks | **282 / 282** |
-| `BodyBoneClipboard/test_body_split.py` | engine/UI source assertions: part ranges, material policy, texture switches, slider wiring | **109 / 109** |
+| `BodyBoneClipboard/test_body_split.py` | engine/UI source assertions: part ranges, material policy, texture switches, slider wiring, Pushup cloth sync | **113 / 113** |
 | in-game bilingual acceptance (MCP, CharaStudio) | default language, cfg persistence, both help texts, capture + apply in both languages, library untouched | **42 / 42** |
+| in-game bust regression (MCP, CharaStudio) | chest A → chest B apply: 10/10 sliders equal the snapshot with and without the post-apply reload, idempotent, Pushup data in step | **8 / 8** |
 
 The Python suite needs its console set to UTF-8 (`set PYTHONIOENCODING=utf-8`) because it prints Chinese test names.
 
@@ -209,6 +212,10 @@ The Python suite needs its console set to UTF-8 (`set PYTHONIOENCODING=utf-8`) b
 ---
 
 ## Changelog
+
+### 1.3.1 — 2026-12-13
+- **Fix: applying bust data looked like a no-op.** Pushup's per-outfit **Advanced** pushup keeps its own copy of the whole bust shape and rewrites `shapeValueBody[4..13]` from it (measured: write 0.73 → `RecalculateBody` → read back 0.76, while `BaseData` stayed 0.73). The apply now syncs the snapshot's ten bust values into every outfit in Advanced mode (new cfg `SyncPushupClothData`, default on), and re-reads the sliders afterwards: an exact match is logged, a remaining difference is explained (Pushup's firmness/lift/squeeze push-down is by design) instead of failing silently.
+- Regression: `Tools/BBClipTest/e2e_bust.py` (capture different chest → apply with and without reload → 10/10 sliders equal the snapshot, idempotent, Pushup `BaseData` in step).
 
 ### 1.3.0 — 2026-12-13
 - **Bilingual UI**: Chinese default, `English` / `中文` switch at the top-left, persisted to `General/Language`.

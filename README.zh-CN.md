@@ -96,6 +96,11 @@ BB Clip 把这三件事收进**一个窗口、一份快照、一次应用**。
 在工作室里它还覆盖了"替换人物"这个场景：选中新人物点**默认**，身高与头部大小就回到**这张场景卡作者的数据**。
 另外这两条拉条在**原地替换人物后会自动刷新**（以前会一直显示上一个人物的数值 —— 2026-11-30 修复）。
 
+**胸部与 Pushup 插件。** 目标的服装如果开了 Pushup 的**高级（Advanced）推挤**，那套衣服里会存一份完整的胸型，
+并反过来改写 `shapeValueBody[4..13]` —— 于是"应用胸部"看着像没生效。BB Clip 现在会把快照的 10 个胸部数值
+同步进所有处于 Advanced 模式的服装数据（cfg `SyncPushupClothData`，默认开），应用完还会**回读滑块**：
+一致就写日志确认；仍不一致（Pushup 按衣服的柔软度/托举/挤压做的推挤是设计行为）则如实说明原因，不会闷着不说。
+
 **快照库：**
 
 - 备份时可填名字（留空 = 自动「角色名 + 时间」）
@@ -218,8 +223,9 @@ dotnet build BodyBoneClipboard/BodyBoneClipboard.csproj -c Release
 | 套件 | 覆盖内容 | 结果 |
 |---|---|---|
 | `BodyBoneClipboard/tests/ClipGroupsTests`（`dotnet run -c Release`） | 表驱动规则：分区位、骨骼关键字、材质分类、说明文本 ↔ 数据表、UI 源码不变量、拉条基准、重读钩子 | **282 / 282** |
-| `BodyBoneClipboard/test_body_split.py` | 引擎/UI 源码断言：分区范围、材质策略、贴图开关、拉条接线 | **109 / 109** |
+| `BodyBoneClipboard/test_body_split.py` | 引擎/UI 源码断言：分区范围、材质策略、贴图开关、拉条接线、Pushup 衣物同步 | **113 / 113** |
 | 真机双语验收（MCP，CharaStudio） | 默认语言、cfg 持久化、中英两版说明、两种语言下的捕获与应用、库未被污染 | **42 / 42** |
+| 真机胸部回归（MCP，CharaStudio） | 胸型 A → B 应用：跳过重读/照常重读各一次都是 10/10 与快照一致、幂等、Pushup 数据同步 | **8 / 8** |
 
 Python 套件会把中文测试名打到控制台，需要 UTF-8 控制台（`set PYTHONIOENCODING=utf-8`）。
 
@@ -237,6 +243,13 @@ Python 套件会把中文测试名打到控制台，需要 UTF-8 控制台（`se
 ---
 
 ## 更新日志
+
+### 1.3.1 — 2026-12-13
+- **修复：应用胸部看起来没生效。** Pushup 的**高级（Advanced）衣物推挤**会把衣服里存的那份完整胸型写回
+  `shapeValueBody[4..13]`（真机实测：写 0.73 → `RecalculateBody` → 读回 0.76，而 `BaseData` 仍是 0.73）。
+  现在应用胸部时会把快照的 10 个数值同步进所有处于 Advanced 模式的服装数据（新增 cfg `SyncPushupClothData`，默认开），
+  并在应用后**回读滑块**：一致就写日志确认；仍有差异则说明是 Pushup 的柔软度/托举/挤压推挤所致，不再静默失败。
+- 回归：`Tools/BBClipTest/e2e_bust.py`（大小胸两张卡 → 跳过重读 / 照常重读 各应用一次 → 10/10 与快照一致、幂等、Pushup `BaseData` 同步）。
 
 ### 1.3.0 — 2026-12-13
 - **双语界面**：默认中文，左上角 `English` / `中文` 切换，写回 `General/Language`。
