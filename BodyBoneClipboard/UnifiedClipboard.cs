@@ -48,7 +48,7 @@ namespace UnifiedClipboard
         /// <summary>1.3.1 (2026-12-13): bust apply now also syncs Pushup's "advanced" per-outfit
         /// cloth data, which otherwise overwrites shapeValueBody[4..13] with the outfit's own
         /// BodyData and makes a bust apply look like a no-op. 1.3.0 was the bilingual UI.</summary>
-        public const string Version = "1.3.1";
+        public const string Version = "1.3.2";
 
         /// <summary>
         /// Display name, used everywhere the plugin identifies itself to the user (BepInEx log,
@@ -1655,10 +1655,26 @@ namespace UnifiedClipboard
                 for (int i = 0; i < BodyIntFields.Length; i++)
                 {
                     int v;
-                    if (snap.Ints.TryGetValue(BodyIntFields[i], out v)) parts.Add(BodyIntFields[i] + "=" + v);
+                    if (!snap.Ints.TryGetValue(BodyIntFields[i], out v)) continue;
+                    parts.Add(BodyIntFields[i] + "=" + v);
                 }
                 if (parts.Count > 0)
                     UnifiedClipboardPlugin.Detail("[Unified] 皮肤细节 id 已写入: " + string.Join(" ", parts.ToArray()));
+                // 2026-12-13: 9 位以上的 id 不是基础游戏里的，来自 mod 列表（Sideloader / 运行时注册）。
+                // 这类 id 写进去后 Maker 面板仍可能显示「未选择」—— 原因是提供它的 mod 没加载，
+                // 而不是写入失败。与其让用户猜，不如在日志里把结论写清楚。
+                var modIds = new List<string>();
+                for (int i = 0; i < BodyIntFields.Length; i++)
+                {
+                    int v;
+                    if (snap.Ints.TryGetValue(BodyIntFields[i], out v) && v >= 100000000)
+                        modIds.Add(BodyIntFields[i] + "=" + v);
+                }
+                if (modIds.Count > 0)
+                    UnifiedClipboardPlugin.LogInfo("[Unified] 这些皮肤细节 id 来自 mod 列表（非基础游戏）: "
+                        + string.Join(", ", modIds.ToArray())
+                        + " —— 若 Maker 面板仍显示「未选择」，说明提供该 id 的 mod 未加载，"
+                        + "不是写入失败（id 已原样写进卡片）");
             }
             catch { }
         }
@@ -3004,6 +3020,12 @@ namespace UnifiedClipboard
                 // MapBodyInfoToChaFile），于是刚写好的胸型立刻变回衣服里那份值 —— 真机复现：
                 // 写 0.73、RecalculateBody 后读回 0.76，而 BaseData 仍是 0.73。
                 // 只有把衣物数据一起同步，"应用胸部"才真正生效（2026-12-13）。
+                //
+                // 同理，MapBodyInfoToChaFile 还会用 BodyData.Softness / .Weight 覆盖
+                // bustSoftness / bustWeight（真机复现：快照 0.10/0.06，应用后读回 0.6645/0.6419
+                // = 卡里的旧值）。所以软度/重量也必须一起同步进去（2026-12-13 第二轮）。
+                MirrorPushupPhysics(pu, snap);
+
                 int clothFixed = 0;
                 if (SyncPushupClothData)
                     clothFixed = MirrorPushupClothData(pu, snap);
@@ -3024,6 +3046,25 @@ namespace UnifiedClipboard
         /// <summary>Whether to also rewrite Pushup's per-outfit cloth data (default on).
         /// Only the entries that would otherwise override the body (UseAdvanced) are touched.</summary>
         internal static bool SyncPushupClothData = true;
+
+        /// <summary>
+        /// Copy the snapshot's bust softness / weight into Pushup's two BodyData instances.
+        /// `MapBodyInfoToChaFile` ends with `ChangeBustSoftness(bodyData.Softness)` +
+        /// `ChangeBustGravity(bodyData.Weight)`, so those two fields get reverted to the card's
+        /// values on every RecalculateBody unless they are mirrored here (2026-12-13).
+        /// </summary>
+        private static void MirrorPushupPhysics(MonoBehaviour pu, UnifiedSnapshot snap)
+        {
+            if (object.ReferenceEquals(pu, null) || object.ReferenceEquals(snap, null)) return;
+            if (!snap.HasBustPhysics) return;
+            foreach (string field in new[] { "BaseData", "LoadedBaseData" })
+            {
+                object data = Get(pu, field);
+                if (object.ReferenceEquals(data, null)) continue;
+                Set(data, "Softness", snap.BustSoftness);
+                Set(data, "Weight", snap.BustWeight);
+            }
+        }
 
         /// <summary>
         /// Push the snapshot's bust values into the Pushup cloth data sets of EVERY outfit that
@@ -3053,6 +3094,13 @@ namespace UnifiedClipboard
                     if (!(adv is bool) || !(bool)adv) continue;    // only the overriders
                     for (int k = 0; k < n; k++)
                         Set(cloth, names[k], snap.BodySliders[bust[k]]);
+                    // Advanced 模式会把 ClothData 的整具 BodyData 复制给 CurrentPushupData，
+                    // 所以软度/重量也必须跟着改，否则 MapBodyInfoToChaFile 又把它们写回旧值。
+                    if (snap.HasBustPhysics)
+                    {
+                        Set(cloth, "Softness", snap.BustSoftness);
+                        Set(cloth, "Weight", snap.BustWeight);
+                    }
                     fixedCount++;
                 }
             }
@@ -3075,6 +3123,12 @@ namespace UnifiedClipboard
                     int idx = bust[i];
                     if (idx >= cur.Length || idx >= snap.BodySliders.Length) continue;
                     if (Math.Abs(cur[idx] - snap.BodySliders[idx]) > 0.0005f) diff++;
+                }
+                // 软度/重量是独立字段（bustSoftness / bustWeight），Pushup 也会覆盖它们
+                if (snap.HasBustPhysics)
+                {
+                    if (Math.Abs(ToFloat(Get(body, "bustSoftness")) - snap.BustSoftness) > 0.0005f) diff++;
+                    if (Math.Abs(ToFloat(Get(body, "bustWeight")) - snap.BustWeight) > 0.0005f) diff++;
                 }
                 if (diff == 0)
                 {

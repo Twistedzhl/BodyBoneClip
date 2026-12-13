@@ -29,7 +29,7 @@ It does not force you to "all or nothing" either: the tick boxes let you apply a
 | [Build from source](#build-from-source) | the DLLs you must supply yourself |
 | [Tests](#tests) | offline suites and the in-game suite |
 | [Known limitations](#known-limitations) | honest list |
-| [Changelog](#changelog) | 1.3.0 and earlier milestones |
+| [Changelog](#changelog) | 1.3.2 and earlier milestones |
 
 ---
 
@@ -194,7 +194,7 @@ Target framework is `net35` (Unity 5.6 / Mono), and the shared rule tables are c
 | `BodyBoneClipboard/tests/ClipGroupsTests` (`dotnet run -c Release`) | table-driven rules: group bits, bone keywords, material classification, help text ↔ tables, UI source invariants, slider baseline, reload hooks | **282 / 282** |
 | `BodyBoneClipboard/test_body_split.py` | engine/UI source assertions: part ranges, material policy, texture switches, slider wiring, Pushup cloth sync | **113 / 113** |
 | in-game bilingual acceptance (MCP, CharaStudio) | default language, cfg persistence, both help texts, capture + apply in both languages, library untouched | **42 / 42** |
-| in-game bust regression (MCP, CharaStudio) | chest A → chest B apply: 10/10 sliders equal the snapshot with and without the post-apply reload, idempotent, Pushup data in step | **8 / 8** |
+| in-game bust regression (MCP, CharaStudio) | chest A → chest B apply: 10/10 sliders equal the snapshot with and without the post-apply reload, softness/weight too, idempotent, Pushup data in step | **10 / 10** |
 
 The Python suite needs its console set to UTF-8 (`set PYTHONIOENCODING=utf-8`) because it prints Chinese test names.
 
@@ -212,6 +212,10 @@ The Python suite needs its console set to UTF-8 (`set PYTHONIOENCODING=utf-8`) b
 ---
 
 ## Changelog
+
+### 1.3.2 — 2026-12-13
+- **Fix: bust "softness / weight" (柔软度 / 重量) were still reverted.** Pushup writes those two `ChaFileBody` fields from its own `BaseData`/`LoadedBaseData` in `MapBodyInfoToChaFile`, so the ten sliders matched the snapshot while the two physics values kept the target card's numbers (measured: 0.6645 / 0.6419 instead of 0.1 / 0.06). The apply now mirrors them into both Pushup datasets (and into the outfit data) and the self-check compares them as well.
+- Nipple *type* (`乳首の種類`) showing “not selected” in Maker is **not** a write failure: the id is written verbatim (`nipId=100111398`), but the mod that owns that id is not installed in the current game. The plugin now logs an info line for game-mod ids (≥ 100000000) saying exactly that.
 
 ### 1.3.1 — 2026-12-13
 - **Fix: applying bust data looked like a no-op.** Pushup's per-outfit **Advanced** pushup keeps its own copy of the whole bust shape and rewrites `shapeValueBody[4..13]` from it (measured: write 0.73 → `RecalculateBody` → read back 0.76, while `BaseData` stayed 0.73). The apply now syncs the snapshot's ten bust values into every outfit in Advanced mode (new cfg `SyncPushupClothData`, default on), and re-reads the sliders afterwards: an exact match is logged, a remaining difference is explained (Pushup's firmness/lift/squeeze push-down is by design) instead of failing silently.
