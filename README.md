@@ -1,0 +1,212 @@
+# BB Clip — Body / Bones / Materials Clipboard for Koikatsu
+
+**English** · [简体中文](README.zh-CN.md)
+
+A BepInEx plugin for **Koikatsu / CharaStudio** that captures one character's *sliders, ABMX bones, colors and MaterialEditor data* into a reusable library, and applies them to another character — in Maker or in Studio. The whole UI is **bilingual (Chinese / English, Chinese by default)** since v1.3.0.
+
+![BB Clip in CharaStudio — Chinese UI](docs/img/bbclip_zh.png)
+
+---
+
+## Contents
+
+| | |
+|---|---|
+| [Features](#features) | what the plugin copies, and how the tick boxes behave |
+| [Screenshots](#screenshots) | Chinese UI, English UI, rule reference |
+| [Install](#install) | requirements and where the files go |
+| [Usage](#usage) | window, groups, data types, snapshots, XML, sliders |
+| [Bilingual UI](#bilingual-ui-v130) | language switch and where it is stored |
+| [Build from source](#build-from-source) | the DLLs you must supply yourself |
+| [Tests](#tests) | offline suites and the in-game suite |
+| [Known limitations](#known-limitations) | honest list |
+| [Changelog](#changelog) | 1.3.0 and earlier milestones |
+
+---
+
+## Features
+
+**Pick exactly what travels.** Content is grouped the same way the game's own panels are:
+
+| Section | Groups |
+|---|---|
+| Shape | Head · Upper body (torso, arms) · Waist/hips · Legs · Mouth · Bust · Height · Head size · Other |
+| Colors | Head colors · Body colors |
+| Materials | Main · Eyes · Face · Other |
+
+Ticked = captured **and** replaced. Unticked = the target is not touched at all (not even cleared).
+
+**Two data types, orthogonal to the groups:**
+
+- `sliders (body)` — shape sliders, colors, skin details, bust physics (the numbers inside `ChaFileBody` / `ChaFileFace`)
+- `bones` — ABMX modifiers (scale / position / rotation / length, per outfit coordinate)
+
+Sliders only reproduces the old *Body Clip* workflow; bones only reproduces the old *ABMX Clip*; both (the default) replaces them together. A data type that is **not** ticked is neither cleared nor written.
+
+**Full apply (off by default).** Off: inside the selection only the bones the snapshot really holds are replaced — bones the snapshot never mentions keep their values (an old or partial snapshot must not silently delete somebody's modded bones). On: the selection matches the snapshot exactly, so bones the snapshot lacks are reset to default.
+
+**Material handling with a texture policy.**
+
+- `MainTex` / `overtex` — whether an apply writes the matching textures
+- `eye mainovertex` — whether the eye materials' own textures travel (off by default: pupils/sclera are part of a character's identity)
+- **incremental** (default) vs **full replace** materials — incremental only replaces the MaterialEditor entries the snapshot actually carries and keeps the target's own edits/textures; full replace clears every ME edit of the selected materials first
+
+A backup is **always complete**: the switches above only decide what an apply writes.
+
+**Reload after apply (on by default, ~1.5 s).** Koikatsu needs one full read before materials, derived textures and bones really take effect. The plugin saves the character to a temporary card (no PNG preview), reads it straight back and deletes it — the same as manually exporting and loading again.
+
+**Live sliders for 身高 / 头部大小.** Both are single global numbers, so each gets a slider that writes through immediately. The **Default** button restores *the value the card was read with* (recorded at Maker card load / Studio scene load), not the game default 0.5 — after applying somebody else's data that is the only meaningful way back.
+
+**Snapshot library.**
+
+- capture with an optional name (empty = automatic "character + time")
+- apply / rename / delete (delete asks twice), clear all (asks twice)
+- tick rows to export only those, or export everything
+- human-readable **XML** import / export (MessagePack payload in CDATA, so a snapshot round-trips exactly)
+- `Dump` writes every slider / bone / material of a snapshot to the BepInEx log
+- atomic saves with a `.bak` fallback; a failed save rolls back the in-memory change instead of pretending to succeed
+
+**Rule reference panel.** One collapsed toggle opens a ~300-line reference of exactly which slider indices, bone keywords and materials each group owns — generated from the same tables the engine uses, so it cannot drift from the implementation. Available in both languages.
+
+---
+
+## Screenshots
+
+Chinese UI (default):
+
+![Chinese UI](docs/img/bbclip_zh.png)
+
+English UI (click `English` at the top-left):
+
+![English UI](docs/img/bbclip_en.png)
+
+Rule reference, expanded (English):
+
+![Rule reference in English](docs/img/bbclip_en_help.png)
+
+---
+
+## Install
+
+Requirements:
+
+- Koikatsu (HF patch tested: HF 4.2, Unity 5.6 / Mono .NET 3.5) with **BepInEx 5**
+- **IllusionModdingAPI / KKAPI** (hard requirement — the window, the Maker sidebar entry and the Studio toolbar toggle are all KKAPI)
+- Optional: **KKABMX** (bone capture/apply), **MaterialEditor** (material capture/apply). Detected at runtime; without them the rest of the plugin still works.
+
+Copy `release/UnifiedCharacterClipboard.dll` to:
+
+```
+<game>/BepInEx/plugins/0914/UnifiedCharacterClipboard.dll
+```
+
+(any `plugins/**` subfolder works)
+
+Created on first run:
+
+```
+<game>/BepInEx/config/com.kk.unified.clipboard.cfg     settings
+<game>/UserData/UnifiedClipboard/clipboard.bin         snapshot library (+ .bak)
+```
+
+---
+
+## Usage
+
+**Open the window**
+
+- Maker: sidebar toggle **Body Bone Clipboard**
+- Studio: left toolbar icon **BB CLIP**
+- Both: **F7** (configurable, `General/Hotkey`; set to `None` to disable)
+
+**Capture** — select a character, optionally type a name, press **Backup current**. Capture always stores everything, whatever is ticked.
+
+**Apply** — tick the groups you want replaced, then press **Apply** on a snapshot row. Unticked groups are not touched. The result line under the snapshot list states what was written and what had to be skipped, and why (e.g. "snapshot has no upper body; the target was left unchanged for those").
+
+**Export / import** — `Export XML` writes the ticked rows (or everything when nothing is ticked) through a save-as dialog; `Import XML` merges a file and skips duplicates by `label + capture time`.
+
+**Other buttons** — `Reload` forces the reload-after-apply cycle once, `Open folder` opens the library folder, `Dump` writes the last (or ticked) snapshot to the log, `Clear all` empties the library after a second confirmation.
+
+---
+
+## Bilingual UI (v1.3.0)
+
+- **Chinese is the default.** The button at the top-left shows the language you will switch to: `English` in Chinese mode, `中文` in English mode.
+- The choice is persisted to `BepInEx/config/com.kk.unified.clipboard.cfg` → `[General] Language = zh|en`, so it survives a restart.
+- Everything that is chrome — labels, buttons, tooltips, feedback lines, the apply summary, the 300-line rule reference — is translated. Names that come from the rule tables (the 44 body sliders, bone keywords, material names such as `cf_m_hitomi_00`) stay in their original form in both languages, because they are game data and must match what the engine acts on.
+- BepInEx log output stays in one language by design (it is diagnostic, not UI).
+
+---
+
+## Build from source
+
+The repository contains source only; the third-party assemblies are **not** redistributed (they belong to the game / to BepInEx / to other mods). Create `BodyBoneClipboard/libs/` and copy these files there from your own install:
+
+| File | Where it comes from |
+|---|---|
+| `BepInEx.dll`, `0Harmony.dll` | `BepInEx/core/` |
+| `Assembly-CSharp.dll`, `Assembly-CSharp-firstpass.dll`, `UnityEngine.dll`, `UnityEngine.UI.dll` | `<game>/Koikatu_Data/Managed/` (CharaStudio uses the same assemblies) |
+| `KKAPI.dll` | KKAPI (IllusionModdingAPI) release |
+| `KKABMX.dll` | KKABMX release |
+| `KK_MaterialEditor.dll` | MaterialEditor release |
+| `MessagePack.dll` | shipped with the MaterialEditor / ME-based plugins |
+
+Then:
+
+```bash
+dotnet build BodyBoneClipboard/BodyBoneClipboard.csproj -c Release
+# -> BodyBoneClipboard/bin/Release/UnifiedCharacterClipboard.dll
+```
+
+Target framework is `net35` (Unity 5.6 / Mono), and the shared rule tables are compiled in from `Shared/ClipRules/` — one source of truth for the plugin, the help text and the tests.
+
+---
+
+## Tests
+
+| Suite | What it covers | Result |
+|---|---|---|
+| `BodyBoneClipboard/tests/ClipGroupsTests` (`dotnet run -c Release`) | table-driven rules: group bits, bone keywords, material classification, help text ↔ tables, UI source invariants, slider baseline, reload hooks | **282 / 282** |
+| `BodyBoneClipboard/test_body_split.py` | engine/UI source assertions: part ranges, material policy, texture switches, slider wiring | **109 / 109** |
+| in-game bilingual acceptance (MCP, CharaStudio) | default language, cfg persistence, both help texts, capture + apply in both languages, library untouched | **42 / 42** |
+
+The Python suite needs its console set to UTF-8 (`set PYTHONIOENCODING=utf-8`) because it prints Chinese test names.
+
+---
+
+## Known limitations
+
+- **No pixel-level acceptance.** The suites prove that the data and the coordinates are right, not that the rendered frame matches. Comparing renders would need a camera-based screenshot tool with aspect-mode restoration.
+- **`Other` should be empty** for the base game: all 455 `cf_*` bones match one of the seven groups. A non-empty `Other` means modded or renamed bones — the keyword table can take another entry.
+- **Eye textures are off by default** on purpose. Turning `eye mainovertex` on replaces the target's pupils/sclera with the snapshot's.
+- **Material groups need MaterialEditor.** Without ME the material groups are silently skipped (the plugin logs it), and the slider/bone half still works.
+- **Full replace materials cannot be undone** by MaterialEditor itself: it can remove an edit, not restore a texture it removed. Use incremental mode unless you really want the old behaviour.
+- The window is IMGUI, defaults to 520×660, and is resizable; long snapshot names are elided in the row label.
+
+---
+
+## Changelog
+
+### 1.3.0 — 2026-12-13
+- **Bilingual UI**: Chinese default, `English` / `中文` switch at the top-left, persisted to `General/Language`.
+- Both help references (Chinese and English) are generated from the same rule tables; the English one prints identifiers (`whiteBaseColor`) instead of Chinese glosses.
+- Apply summaries, notes and every feedback line are localized (e.g. `Wrote 12, skipped 2` vs `写入 12 项，跳过 2 项`).
+- Row layout re-measured for English labels (Apply / Rename / Delete / Confirm?); no more clipped or wrapped controls.
+- Window title now carries the version (`BB Clip v1.3.0`).
+
+### 1.2.0 — 2026-11-14
+- Per-snapshot **data types** (`sliders (body)` / `bones`), independent **eye mainovertex** switch, retired the legacy "parameter-only" UI row (config key still read), `Dump` button, snapshot export ticks + select all.
+
+### Earlier milestones
+- **2026-11-30** — the two live sliders remember the value the card was read with ("Default"), survive in-place character replacement (revision counter + throttled polling).
+- **2026-11-29** — full apply data, incremental vs full material replace, reload-after-apply.
+- **2026-10-31 / 11-14** — texture copy policy (MainTex / overtex / eye), material groups split into Main / Eyes / Face / Other.
+- **2026-10-25 / 10-27** — body parts split into head / upper torso / waist-hips / legs / height / head size, capture-always-everything, one-click apply.
+
+---
+
+## Credits
+
+Built for Koikatsu modding on top of **BepInEx 5**, **IllusionModdingAPI (KKAPI)**, **KKABMX** and **MaterialEditor**. Those projects are not bundled here.
+
+No license file is included yet — add one before distributing binaries beyond personal use.

@@ -1,0 +1,10 @@
+# build output
+bin/
+obj/
+*.user
+
+# third-party DLLs copied from your own game install (never redistributed here)
+BodyBoneClipboard/libs/
+
+# generated test report
+BodyBoneClipboard/body_split_test_results.json

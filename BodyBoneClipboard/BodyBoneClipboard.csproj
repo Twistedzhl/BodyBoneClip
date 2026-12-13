@@ -1,0 +1,58 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<!-- net35：Unity 5.6 是 Mono .NET 3.5；MCP 也要反射本插件，必须是 net35 -->
+		<TargetFramework>net35</TargetFramework>
+		<ImplicitUsings>false</ImplicitUsings>
+		<Nullable>disable</Nullable>
+		<LangVersion>7.3</LangVersion>
+
+		<AssemblyName>UnifiedCharacterClipboard</AssemblyName>
+		<RootNamespace>UnifiedClipboard</RootNamespace>
+		<Version>1.0.0</Version>
+		<AssemblyVersion>1.0.0.0</AssemblyVersion>
+		<FileVersion>1.0.0.0</FileVersion>
+		<AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+		<Deterministic>true</Deterministic>
+		<GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<NoWarn>$(NoWarn);CS0618;CS0619;CS0649</NoWarn>
+		<Description>Koikatsu — unified character clipboard: head/body/bust sliders + ABMX bones + colors + body MaterialEditor data.</Description>
+	</PropertyGroup>
+
+	<!-- 离线单元测试工程（tests/ClipGroupsTests）自带自己的 csproj；
+	     它生成的 obj/*.cs 不能被本工程的通配包含，否则 net35 编译会撞上 net8 的
+	     AssemblyAttributes（CS0234 TargetFrameworkAttribute）。 -->
+	<ItemGroup>
+		<Compile Remove="tests\**" />
+		<None Remove="tests\**" />
+		<EmbeddedResource Remove="tests\**" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Reference Include="BepInEx"><HintPath>libs\BepInEx.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="0Harmony"><HintPath>libs\0Harmony.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="KKAPI"><HintPath>libs\KKAPI.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="Assembly-CSharp"><HintPath>libs\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="Assembly-CSharp-firstpass"><HintPath>libs\Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="UnityEngine"><HintPath>libs\UnityEngine.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="UnityEngine.UI"><HintPath>libs\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="MessagePack"><HintPath>libs\MessagePack.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="KK_MaterialEditor"><HintPath>libs\KK_MaterialEditor.dll</HintPath><Private>false</Private></Reference>
+		<Reference Include="KKABMX"><HintPath>libs\KKABMX.dll</HintPath><Private>false</Private></Reference>
+	</ItemGroup>
+
+	<!-- 分类/规则表只有一份，三个插件编译同一份源码（不共享 DLL：net35 与 net48 不能互引）。 -->
+	<ItemGroup>
+		<Compile Include="..\Shared\ClipRules\ClipGroups.cs" Link="ClipRules\ClipGroups.cs" />
+		<Compile Include="..\Shared\ClipRules\BoneCoordCopy.cs" Link="ClipRules\BoneCoordCopy.cs" />
+	</ItemGroup>
+
+	<!-- 资源文件嵌入：Studio 工具栏图标（BB CLIP）。
+	     ⚠️ 文件名不能互为后缀：KKAPI 的 GetEmbeddedResource 按 EndsWith 匹配，
+	     命中 2 个就抛异常，会让注册代码半途终止（入口静默消失）。 -->
+	<ItemGroup>
+		<EmbeddedResource Include="Resources\bbclip_icon.png" />
+	</ItemGroup>
+
+</Project>

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Offline unit tests for the pure grouping logic (Shared/ClipRules/ClipGroups.cs).
+       No game assemblies: the point is to execute the real mapping code,
+       not to grep it.  Run: dotnet run -c Release -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>false</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>7.3</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>ClipGroupsTests</AssemblyName>
+    <RootNamespace>ClipRules.Tests</RootNamespace>
+    <NoWarn>$(NoWarn);CS0618</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 与 net35 插件编译的是同一份源码 -->
+    <Compile Include="..\..\..\Shared\ClipRules\ClipGroups.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+
+</Project>
