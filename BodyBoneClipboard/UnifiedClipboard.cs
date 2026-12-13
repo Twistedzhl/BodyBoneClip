@@ -48,7 +48,7 @@ namespace UnifiedClipboard
         /// <summary>1.3.1 (2026-12-13): bust apply now also syncs Pushup's "advanced" per-outfit
         /// cloth data, which otherwise overwrites shapeValueBody[4..13] with the outfit's own
         /// BodyData and makes a bust apply look like a no-op. 1.3.0 was the bilingual UI.</summary>
-        public const string Version = "1.3.2";
+        public const string Version = "1.3.3";
 
         /// <summary>
         /// Display name, used everywhere the plugin identifies itself to the user (BepInEx log,
@@ -430,6 +430,15 @@ namespace UnifiedClipboard
         // Set(body, ...) and these live on ChaFileFace.  A shared dictionary would need a
         // per-key holder lookup and would silently write face ids onto the body.
         public Dictionary<string, int> FaceInts = new Dictionary<string, int>();
+
+        /// <summary>
+        /// Mod-range ChaList ids (skin / nipple / eyebrow / ... texture picks) are re-numbered on
+        /// every game launch by whatever mod injects those list entries, so the number alone is not
+        /// portable.  These two maps remember the entry NAME and the category it was found in;
+        /// ChaListIds re-resolves the current id on apply.  Key format: "body:nipId" / "face:eyebrowId".
+        /// </summary>
+        public Dictionary<string, string> ListNames = new Dictionary<string, string>();
+        public Dictionary<string, int> ListCats = new Dictionary<string, int>();
         public Dictionary<string, float> FaceFloats = new Dictionary<string, float>();
         public Dictionary<string, bool> FaceBools = new Dictionary<string, bool>();
         public Dictionary<string, float[]> FaceLayout = new Dictionary<string, float[]>();   // Vector4 as 4 floats
@@ -478,6 +487,8 @@ namespace UnifiedClipboard
             if (object.ReferenceEquals(ColorArrays, null)) ColorArrays = new Dictionary<string, float[][]>();
             if (object.ReferenceEquals(Bools, null)) Bools = new Dictionary<string, bool>();
             if (object.ReferenceEquals(FaceInts, null)) FaceInts = new Dictionary<string, int>();
+            if (object.ReferenceEquals(ListNames, null)) ListNames = new Dictionary<string, string>();
+            if (object.ReferenceEquals(ListCats, null)) ListCats = new Dictionary<string, int>();
             if (object.ReferenceEquals(FaceFloats, null)) FaceFloats = new Dictionary<string, float>();
             if (object.ReferenceEquals(FaceBools, null)) FaceBools = new Dictionary<string, bool>();
             if (object.ReferenceEquals(FaceLayout, null)) FaceLayout = new Dictionary<string, float[]>();
@@ -1380,7 +1391,9 @@ namespace UnifiedClipboard
                     {
                         object v = Get(body, BodyIntFields[i]);
                         if (object.ReferenceEquals(v, null)) { skipped++; continue; }
-                        snap.Ints[BodyIntFields[i]] = ToInt(v);
+                        int iv = ToInt(v);
+                        snap.Ints[BodyIntFields[i]] = iv;
+                        ChaListIds.Remember(cha, snap, "body", BodyIntFields[i], iv);
                     }
                     for (int i = 0; i < BodyFloatFields.Length; i++)
                     {
@@ -1425,7 +1438,9 @@ namespace UnifiedClipboard
                     {
                         object v = Get(face, FaceIntFields[i]);
                         if (object.ReferenceEquals(v, null)) { skipped++; continue; }
-                        snap.FaceInts[FaceIntFields[i]] = ToInt(v);
+                        int iv = ToInt(v);
+                        snap.FaceInts[FaceIntFields[i]] = iv;
+                        ChaListIds.Remember(cha, snap, "face", FaceIntFields[i], iv);
                     }
                     for (int i = 0; i < FaceFloatFields.Length; i++)
                     {
@@ -1645,36 +1660,32 @@ namespace UnifiedClipboard
         /// not being loaded in the current session. Logging the ids makes that diagnosable without
         /// a live experiment next time.
         /// </summary>
-        private static void LogSkinDetailIds(UnifiedSnapshot snap, bool colorBody)
+        private static void LogSkinDetailIds(UnifiedSnapshot snap, object cha, bool colorBody)
         {
             if (!colorBody || !ApplyScope.SkinDetail) return;
             if (ReferenceEquals(snap, null) || snap.Ints.Count == 0) return;
             try
             {
                 var parts = new List<string>();
-                for (int i = 0; i < BodyIntFields.Length; i++)
-                {
-                    int v;
-                    if (!snap.Ints.TryGetValue(BodyIntFields[i], out v)) continue;
-                    parts.Add(BodyIntFields[i] + "=" + v);
-                }
-                if (parts.Count > 0)
-                    UnifiedClipboardPlugin.Detail("[Unified] 皮肤细节 id 已写入: " + string.Join(" ", parts.ToArray()));
-                // 2026-12-13: 9 位以上的 id 不是基础游戏里的，来自 mod 列表（Sideloader / 运行时注册）。
-                // 这类 id 写进去后 Maker 面板仍可能显示「未选择」—— 原因是提供它的 mod 没加载，
-                // 而不是写入失败。与其让用户猜，不如在日志里把结论写清楚。
                 var modIds = new List<string>();
                 for (int i = 0; i < BodyIntFields.Length; i++)
                 {
                     int v;
-                    if (snap.Ints.TryGetValue(BodyIntFields[i], out v) && v >= 100000000)
-                        modIds.Add(BodyIntFields[i] + "=" + v);
+                    if (!snap.Ints.TryGetValue(BodyIntFields[i], out v)) continue;
+                    int resolved = ChaListIds.Resolve(cha, snap, "body", BodyIntFields[i], v);
+                    parts.Add(BodyIntFields[i] + "=" + resolved);
+                    // Mod-range ids are renumbered on every launch; log the id that actually went
+                    // into the card, not the one the snapshot happens to store.
+                    if (resolved >= ChaListIds.ModIdMin)
+                        modIds.Add(BodyIntFields[i] + "=" + resolved);
                 }
+                if (parts.Count > 0)
+                    UnifiedClipboardPlugin.Detail("[Unified] 皮肤细节 id 已写入: " + string.Join(" ", parts.ToArray()));
                 if (modIds.Count > 0)
-                    UnifiedClipboardPlugin.LogInfo("[Unified] 这些皮肤细节 id 来自 mod 列表（非基础游戏）: "
+                    UnifiedClipboardPlugin.LogInfo("[Unified] 这些皮肤细节 id 来自 mod 列表（非基础游戏，每次启动会重新编号）: "
                         + string.Join(", ", modIds.ToArray())
-                        + " —— 若 Maker 面板仍显示「未选择」，说明提供该 id 的 mod 未加载，"
-                        + "不是写入失败（id 已原样写进卡片）");
+                        + " —— 已按名称解析为本次启动的 id；若 Maker 面板仍显示「未选择」，"
+                        + "说明提供该条目的 mod 未加载");
             }
             catch { }
         }
@@ -1872,7 +1883,7 @@ namespace UnifiedClipboard
                 if (bustSliders && doSliders) ApplyBodySliders(cha, body, snap, true, result, legacy, 0);
                 if (headSize && doSliders) ApplyHeadSize(cha, body, snap, result);
                 if (bustPhysics && doSliders) ApplyBustPhysics(cha, body, snap, result);
-                if (colorHead || colorBody) ApplyColors(body, face, snap, colorHead, colorBody, result);
+                if (colorHead || colorBody) ApplyColors(cha, body, face, snap, colorHead, colorBody, result);
 
                 // Writing the ChaFile colour fields alone changes nothing on screen: the body/face
                 // textures are generated from them and have to be rebuilt. Skipping this was why
@@ -1900,7 +1911,7 @@ namespace UnifiedClipboard
                 // (measured 2026-11-03: mt_nip holds 244 ids, yet the 855 that 256 healthy user cards
                 // use is not among them, so a presence check on that list would reject good data).
                 // See AICreator/reviews/颜色丢失BUG分析.md §六 缺陷 2.
-                LogSkinDetailIds(snap, colorBody);
+                LogSkinDetailIds(snap, cha, colorBody);
 
                 // ---------- 4) 应用后重读人物（可选，2026-11-29） ----------
                 // 恋活原生的问题：直接改 chaFile / 材质后，画面与"重新读一遍卡"的结果不一致
@@ -2270,7 +2281,7 @@ namespace UnifiedClipboard
             result.Written += 2;
         }
 
-        private static void ApplyColors(object body, object face, UnifiedSnapshot snap,
+        private static void ApplyColors(object cha, object body, object face, UnifiedSnapshot snap,
             bool includeHead, bool includeBody, ApplyResult result)
         {
             // Colour-group sub-filter (ported from Body Data Clipboard Pro's per-category toggles).
@@ -2282,7 +2293,7 @@ namespace UnifiedClipboard
             if (includeBody && ApplyScope.SkinDetail)
             {
                 foreach (KeyValuePair<string, int> kv in snap.Ints)
-                    if (!Set(body, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
+                    if (!Set(body, kv.Key, ChaListIds.Resolve(cha, snap, "body", kv.Key, kv.Value))) result.Skipped++; else result.Written++;
                 foreach (KeyValuePair<string, float> kv in snap.Floats)
                     if (!Set(body, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
                 foreach (KeyValuePair<string, int[]> kv in snap.IntArrays)
@@ -2330,7 +2341,7 @@ namespace UnifiedClipboard
                     if (!WriteColor(face, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
                 // Face texture ids / positions / flags — see the capture comment.
                 foreach (KeyValuePair<string, int> kv in snap.FaceInts)
-                    if (!Set(face, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
+                    if (!Set(face, kv.Key, ChaListIds.Resolve(cha, snap, "face", kv.Key, kv.Value))) result.Skipped++; else result.Written++;
                 foreach (KeyValuePair<string, float> kv in snap.FaceFloats)
                     if (!Set(face, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
                 foreach (KeyValuePair<string, bool> kv in snap.FaceBools)

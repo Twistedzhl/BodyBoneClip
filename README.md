@@ -29,7 +29,7 @@ It does not force you to "all or nothing" either: the tick boxes let you apply a
 | [Build from source](#build-from-source) | the DLLs you must supply yourself |
 | [Tests](#tests) | offline suites and the in-game suite |
 | [Known limitations](#known-limitations) | honest list |
-| [Changelog](#changelog) | 1.3.2 and earlier milestones |
+| [Changelog](#changelog) | 1.3.3 and earlier milestones |
 
 ---
 
@@ -212,6 +212,12 @@ The Python suite needs its console set to UTF-8 (`set PYTHONIOENCODING=utf-8`) b
 ---
 
 ## Changelog
+
+### 1.3.3 — 2026-12-13
+- **Fix: mod-provided texture picks were wrong / blank on the next launch.** The list entries a mod injects are re-numbered every time the game starts: the nipple list held the same 245 names before and after a restart, but 238 ids had moved (`Gal nipples` was 100019208, then 100019491, then 100019560 … seven launches, seven numbers; only the seven base entries 0–6 stayed). A snapshot that stored only the number therefore pointed at a different entry — or at nothing, which Maker shows as “not selected”.
+- A snapshot now also remembers the entry **name** (and the list category it came from) for every mod-range id, and the apply re-resolves the current id from that name, logging `nipId 100019856 → 100019560 (Gal nipples)`. If the entry is really gone the original id is written and a warning says the mod is probably uninstalled.
+- Covers the body texture ids (skin / detail / nipple / underhair / sunburn) and the 12 face texture ids (eyebrow, nose, eye white, highlights, eyelines, mole, lip line, head).
+- Old snapshots keep working unchanged (the new fields are simply empty, so they fall back to the stored number).
 
 ### 1.3.2 — 2026-12-13
 - **Fix: bust "softness / weight" (柔软度 / 重量) were still reverted.** Pushup writes those two `ChaFileBody` fields from its own `BaseData`/`LoadedBaseData` in `MapBodyInfoToChaFile`, so the ten sliders matched the snapshot while the two physics values kept the target card's numbers (measured: 0.6645 / 0.6419 instead of 0.1 / 0.06). The apply now mirrors them into both Pushup datasets (and into the outfit data) and the self-check compares them as well.
