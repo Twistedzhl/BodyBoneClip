@@ -25,6 +25,7 @@ It does not force you to "all or nothing" either: the tick boxes let you apply a
 | [Screenshots](#screenshots) | Chinese UI, English UI, rule reference |
 | [Install](#install) | requirements and where the files go |
 | [Usage](#usage) | window, groups, data types, snapshots, XML, sliders |
+| [**Before you change body data**](#before-you-change-body-data-read-this-first) | **the three traps the body-data work hit — read before touching sliders / bust / ids** |
 | [Bilingual UI](#bilingual-ui-v130) | language switch and where it is stored |
 | [Build from source](#build-from-source) | the DLLs you must supply yourself |
 | [Tests](#tests) | offline suites and the in-game suite |
@@ -199,6 +200,28 @@ Target framework is `net35` (Unity 5.6 / Mono), and the shared rule tables are c
 The Python suite needs its console set to UTF-8 (`set PYTHONIOENCODING=utf-8`) because it prints Chinese test names.
 
 ---
+
+## Before you change body data (read this first)
+
+Three separate mechanisms can make a "perfectly written" body value look like it did nothing.
+All three were found the hard way, each one *after* the previous fix looked complete:
+
+| Mechanism | What you see | What is really happening | What a fix must do |
+|---|---|---|---|
+| **Pushup · Advanced outfit pushup** | Applying bust data changes nothing, while the log says 18 items written | The outfit stores its own full `BodyData`; `RecalculateBody` copies it over `shapeValueBody[4..13]` | Sync the snapshot into every `UseAdvanced` outfit, *then* recalculate, *then read the sliders back* |
+| **Pushup · second dataset** | The ten sliders match, but **softness / weight** still belong to the old character | `MapBodyInfoToChaFile` also writes `bustSoftness` / `bustWeight` from `BaseData` / `LoadedBaseData` | Mirror those two as well, and make the self-check compare **every field the snapshot carries** (12, not 10) |
+| **Mod list ids** | "Last session's nipple type is broken, this session's is fine" / “not selected” | Mods registering list entries number them **per session** (measured: 238 of 245 nipple ids moved between two launches while every name stayed) | Keep the entry **name**, re-resolve the id on apply, and log the mapping |
+
+Two rules that follow from this:
+
+1. **"I wrote it" is not "it took effect".** Read the value back after writing, and trust only a
+   field-by-field comparison of the snapshot against the live character.
+2. **Assert what the payload contains, not what you remember writing.** The bust test suite was 8/8
+   green while the user still saw the bug, because it asserted the ten sliders and not the two
+   physics values.
+
+If you touch body data in this codebase, read `ChaListIds.cs`, `MirrorPushup*`, and
+`ReportPushupOverride` before changing anything.
 
 ## Known limitations
 
