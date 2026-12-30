@@ -85,6 +85,20 @@ namespace ClipRules
         public int BodySplit;
 
         public bool Bust = true;
+        /// <summary>妆容 (makeup, 2026-12-27): the ホクロ (mole) layer — moleId / moleColor / moleLayout —
+        /// plus ChaFileFace.baseMakeup (eyeshadow / cheek / lip ids + colours, and the two face-paint
+        /// layers with their colour and Vector4 layout).
+        ///
+        /// It is its OWN group on purpose (user decision, 2026-12-27):
+        ///   * the mole used to ride inside 头部颜色, so a "head colours" apply silently moved the
+        ///     mole (and its colour) even though the user thought of it as makeup;
+        ///   * 化妆类的颜色要和身体/头部的颜色分开 —— makeup colours are written for this group
+        ///     only, never as part of ColorPartHead / ColorPartBody.
+        /// Default true so a plain "everything ticked" apply behaves exactly as before, and a
+        /// legacy snapshot (which has no baseMakeup payload but does carry the mole) still restores
+        /// the mole through this group.
+        /// </summary>
+        public bool Makeup = true;
         /// <summary>Mouth: face sliders 41..46 (mouth vertical/width/depth/upper/lower/corner)
         /// plus the mouth bones (cf_j_mouth* / cf_j_tang* / lip / gag). Split out of the head group
         /// on 2026-10-08 at the user's request, so a head edit does not carry the mouth with it.</summary>
@@ -149,9 +163,9 @@ namespace ClipRules
         public ClipOptions Clone()
         {
             return new ClipOptions { Head = Head, Body = Body, BodySplit = BodySplit,
-                BodyParts = BodyParts, Bust = Bust, Mouth = Mouth, ColorParts = ColorParts,
-                Colors = Colors, MaterialParts = MaterialParts, Material = Material,
-                DataTypes = DataTypes };
+                BodyParts = BodyParts, Bust = Bust, Makeup = Makeup, Mouth = Mouth,
+                ColorParts = ColorParts, Colors = Colors, MaterialParts = MaterialParts,
+                Material = Material, DataTypes = DataTypes };
         }
 
         /// <summary>Options that select every piece of content. Used by the capture path:
@@ -165,6 +179,7 @@ namespace ClipRules
                 Body = true,
                 BodySplit = 0,
                 Bust = true,
+                Makeup = true,
                 Mouth = true,
                 ColorParts = ColorPartAll,
                 Colors = true,
@@ -342,6 +357,7 @@ namespace ClipRules
                 Body = bodyParts != 0,
                 BodySplit = LegacyBodySplit(bodyParts),
                 Bust = a.Bust && b.Bust,
+                Makeup = a.Makeup && b.Makeup,
                 Mouth = a.Mouth && b.Mouth,
                 ColorParts = colorParts,
                 Colors = colorParts != 0,
@@ -360,7 +376,7 @@ namespace ClipRules
                 // A range with no data type is nothing: "头部 + neither sliders nor bones" would
                 // otherwise pass the check and then do no work at all, silently.
                 if (!WantsSliders() && !WantsBones()) return false;
-                return Head || EffectiveBodyParts() != 0 || Bust || Mouth
+                return Head || EffectiveBodyParts() != 0 || Bust || Makeup || Mouth
                     || EffectiveColorParts() != 0 || EffectiveMaterialParts() != 0;
             }
         }
@@ -376,6 +392,7 @@ namespace ClipRules
             int colors = EffectiveColorParts();
             if ((colors & ColorPartHead) != 0) parts.Add("头部颜色");
             if ((colors & ColorPartBody) != 0) parts.Add("身体颜色");
+            if (Makeup) parts.Add("妆容");
             string materials = MaterialGroups.Describe(EffectiveMaterialParts());
             if (materials.Length > 0) parts.Add(materials);
             if (parts.Count == 0) return "(无)";
@@ -1355,6 +1372,15 @@ namespace ClipRules
             for (int i = 0; i < SkinDetailFields.Length; i++) lines.Add("  · " + SkinDetailFields[i]);
             lines.Add("");
 
+            lines.Add("【妆容】（ChaFileFace：ホクロ + 化妆 ChaFileMakeup；颜色独立于头部颜色/身体颜色）");
+            for (int i = 0; i < MoleFields.Length; i++) lines.Add("  · " + MoleFields[i]);
+            for (int i = 0; i < MakeupIntFields.Length; i++) lines.Add("  · " + MakeupIntFields[i] + "（贴图ID）");
+            for (int i = 0; i < MakeupColorFields.Length; i++) lines.Add("  · " + MakeupColorFields[i]);
+            for (int i = 0; i < MakeupPaintFields.Length; i++) lines.Add("  · " + MakeupPaintFields[i]);
+            lines.Add("  · 泪痣（ホクロ）自 2026-12-27 起归本组，不再随「头部颜色」变动");
+            lines.Add("  · 本组自带颜色：不勾「妆容」时，泪痣与化妆的贴图/颜色都不会被改");
+            lines.Add("");
+
             lines.Add("【主要材质】(4)");
             for (int i = 0; i < MaterialGroups.MainNames.Length; i++) lines.Add("  · " + MaterialGroups.MainNames[i]);
             lines.Add("");
@@ -1549,6 +1575,15 @@ namespace ClipRules
             for (int i = 0; i < SkinDetailFields.Length; i++) lines.Add("  · " + Ident(SkinDetailFields[i]));
             lines.Add("");
 
+            lines.Add("[Makeup] (ChaFileFace: mole + ChaFileMakeup: eyeshadow / cheek / lip / paint; colours are independent of Head/Body colors)");
+            for (int i = 0; i < MoleFields.Length; i++) lines.Add("  · " + Ident(MoleFields[i]));
+            for (int i = 0; i < MakeupIntFields.Length; i++) lines.Add("  · " + Ident(MakeupIntFields[i]) + " (texture id)");
+            for (int i = 0; i < MakeupColorFields.Length; i++) lines.Add("  · " + Ident(MakeupColorFields[i]));
+            for (int i = 0; i < MakeupPaintFields.Length; i++) lines.Add("  · " + Ident(MakeupPaintFields[i]));
+            lines.Add("  · the mole moved to this group on 2026-12-27; Head colors no longer touches it");
+            lines.Add("  · this group carries its own colours: untick Makeup and neither the mole nor the makeup colours change");
+            lines.Add("");
+
             lines.Add("[Main materials] (" + MaterialGroups.MainNames.Length + ")");
             for (int i = 0; i < MaterialGroups.MainNames.Length; i++) lines.Add("  · " + MaterialGroups.MainNames[i]);
             lines.Add("");
@@ -1613,7 +1648,7 @@ namespace ClipRules
         {
             "whiteBaseColor 白底", "whiteSubColor 白副", "eyebrowColor 眉毛",
             "hlUpColor 高光上", "hlDownColor 高光下", "eyelineColor 眼线",
-            "moleColor 泪痣", "lipLineColor 唇线"
+            "lipLineColor 唇线"
         };
 
         internal static readonly string[] FaceIntFields =
@@ -1621,7 +1656,7 @@ namespace ClipRules
             "headId 脸型", "skinId 脸部皮肤", "detailId 脸部细节",
             "eyebrowId 眉毛种类", "noseId 鼻子种类", "whiteId 眼白种类",
             "hlUpId 上高光种类", "hlDownId 下高光种类", "eyelineUpId 上眼线种类",
-            "eyelineDownId 下眼线种类", "moleId 泪痣种类", "lipLineId 唇线种类"
+            "eyelineDownId 下眼线种类", "lipLineId 唇线种类"
         };
 
         internal static readonly string[] FaceFloatFields =
@@ -1633,11 +1668,24 @@ namespace ClipRules
         };
 
         internal static readonly string[] FaceBoolFields = { "doubleTooth 双排牙" };
-        internal static readonly string[] FaceLayoutFields = { "moleLayout 泪痣位置" };
+        internal static readonly string[] FaceLayoutFields = { };
         /// <summary>True/false flags on ChaFileFace that change how the other face fields are read.
         /// isPupilSameSetting (2026-10-30): without it a restored face can come back with the two
         /// eyes using different pupil settings than the snapshot had.</summary>
         internal static readonly string[] FaceFlagFields = { "isPupilSameSetting 左右瞳孔同设定" };
+
+        // ---- 妆容 (2026-12-27) ----
+        // ホクロ (mole: moleId / moleColor / moleLayout) + 化粧 (ChaFileMakeup).
+        internal static readonly string[] MoleFields =
+        {
+            "moleId 泪痣种类", "moleColor 泪痣颜色", "moleLayout 泪痣位置（左右/上下/大小）"
+        };
+        internal static readonly string[] MakeupIntFields = { "eyeshadowId 眼影种类", "cheekId 腮红种类", "lipId 唇彩种类" };
+        internal static readonly string[] MakeupColorFields = { "eyeshadowColor 眼影颜色", "cheekColor 腮红颜色", "lipColor 唇彩颜色" };
+        internal static readonly string[] MakeupPaintFields =
+        {
+            "paintId 化妆涂装ID（2 层）", "paintColor 化妆涂装颜色（2 层）", "paintLayout 化妆涂装位置（2 层）"
+        };
 
         internal static readonly string[] BodyColorFields =
         {

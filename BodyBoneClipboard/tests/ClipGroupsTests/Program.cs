@@ -244,24 +244,35 @@ namespace ClipRules.Tests
             var d1 = new ClipOptions
             {
                 Head = false, BodyParts = ClipOptions.BodyPartWaistHip, Bust = false,
-                Mouth = false, ColorParts = ClipOptions.ColorPartBody, Material = false
+                Mouth = false, ColorParts = ClipOptions.ColorPartBody, Material = false,
+                Makeup = false
             };
             Check("E1.describe_narrow", "描述串只列勾选的部分", "腰臀,身体颜色", d1.Describe());
 
             var d2 = new ClipOptions();
             Check("E2.describe_all", "默认描述 = 全部内容",
-                "头部,整个身体,胸部,嘴巴,头部颜色,身体颜色,全部材质", d2.Describe());
+                "头部,整个身体,胸部,嘴巴,头部颜色,身体颜色,妆容,全部材质", d2.Describe());
 
             var d3 = new ClipOptions
             {
                 Head = false, BodyParts = ClipOptions.BodyPartUpperTorso | ClipOptions.BodyPartHeight,
-                Bust = false, Mouth = false, ColorParts = 0, Colors = false, Material = false
+                Bust = false, Mouth = false, ColorParts = 0, Colors = false, Material = false,
+                Makeup = false
             };
             Check("E3.describe_two_parts", "两个部位用 + 连接", "上半身+身高", d3.Describe());
 
             Check("E4.any_false", "全不选时 Any=false", false,
                 new ClipOptions { Head = false, Body = false, BodyParts = 0, Bust = false,
-                                  Mouth = false, Colors = false, ColorParts = 0, Material = false }.Any);
+                                  Mouth = false, Colors = false, ColorParts = 0, Material = false,
+                                  Makeup = false }.Any);
+            Check("E5.describe_makeup", "妆容 是独立选项名", "妆容",
+                new ClipOptions
+                {
+                    Head = false, Body = false, BodyParts = 0, Bust = false, Mouth = false,
+                    Colors = false, ColorParts = 0, Material = false, Makeup = true
+                }.Describe());
+            Check("E6.intersect_makeup", "妆容 取交集(取消勾选则妆容不生效)", false,
+                ClipOptions.Intersect(new ClipOptions { Makeup = false }, new ClipOptions()).Makeup);
 
             // ---------------- F. indices ----------------
             Check("F1.indices_waist", "腰臀索引展开",
@@ -413,12 +424,13 @@ namespace ClipRules.Tests
 
             var matNone = new ClipOptions
             { Head = false, Body = false, BodyParts = 0, Bust = false, Mouth = false,
-              Colors = false, ColorParts = 0, Material = false, MaterialParts = 0 };
+              Colors = false, ColorParts = 0, Material = false, MaterialParts = 0, Makeup = false };
             Check("I7.any_false", "材质全不选时 Any=false", false, matNone.Any);
 
             var matDesc = new ClipOptions
             { Head = false, Body = false, BodyParts = 0, Bust = false, Mouth = false,
-              Colors = false, ColorParts = 0, Material = true, MaterialParts = MaterialGroups.PartOther };
+              Colors = false, ColorParts = 0, Material = true, MaterialParts = MaterialGroups.PartOther,
+              Makeup = false };
             Check("I8.describe", "描述串只说其他材质", "其他材质", matDesc.Describe());
 
             var matNorm = new ClipOptions { Material = true, MaterialParts = MaterialGroups.PartMain }.Normalized();
@@ -561,13 +573,14 @@ namespace ClipRules.Tests
             // ---------------- K. ContentHelp (must match the real tables) ----------------
             string help = ContentHelp.Text();
             Check("K1.help_nonempty", "规则说明非空", true, help != null && help.Length > 500);
-            Check("K2.help_mentions_every_option", "说明里出现全部 14 个选项名",
+            Check("K2.help_mentions_every_option", "说明里出现全部 15 个选项名",
                 true,
                 help.Contains("头部") && help.Contains("上半身") && help.Contains("腰臀")
                 && help.Contains("身高") && help.Contains("头部大小") && help.Contains("腿部")
                 && help.Contains("嘴巴") && help.Contains("胸部")
                 && help.Contains("【其他】")
                 && help.Contains("头部颜色") && help.Contains("身体颜色")
+                && help.Contains("妆容")
                 && help.Contains("主要材质") && help.Contains("脸部材质") && help.Contains("其他材质"));
 
             // Every body slider index the help claims must equal what SliderGroups actually returns.

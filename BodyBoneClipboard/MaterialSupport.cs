@@ -322,6 +322,110 @@ namespace UnifiedClipboard
         /// </summary>
         private static readonly Dictionary<string, bool> _shaderAvailable = new Dictionary<string, bool>();
 
+        // ==================================================================
+        // 着色器映射（2026-12-29）：把快照里记的 shader 换成另一个（类 MEBS 的「更换着色器」）
+        // ==================================================================
+
+        /// <summary>from → to. Keys are matched case-insensitively (shader names are paths).</summary>
+        private static readonly Dictionary<string, string> _shaderMap =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        internal static int ShaderMapCount { get { return _shaderMap.Count; } }
+
+        /// <summary>The shader an apply will actually use for <paramref name="shaderName"/>: the
+        /// mapped one when the map has an entry, otherwise the name itself.</summary>
+        internal static string MapShader(string shaderName)
+        {
+            if (string.IsNullOrEmpty(shaderName) || _shaderMap.Count == 0) return shaderName;
+            string mapped;
+            return _shaderMap.TryGetValue(shaderName, out mapped) && !string.IsNullOrEmpty(mapped)
+                ? mapped : shaderName;
+        }
+
+        /// <summary>
+        /// Replace the map from its config text. One pair per line, "#" starts a comment:
+        /// <code>
+        /// Shader Forge/main_hair = xukmi/HairStandard
+        /// Shader Forge/main_skin -&gt; xukmi/SkinStandard
+        /// </code>
+        /// Both "=" and "-&gt;" work; a pair with no target is ignored.
+        /// </summary>
+        internal static void SetShaderMapText(string text)
+        {
+            _shaderMap.Clear();
+            if (!string.IsNullOrEmpty(text))
+            {
+                string[] lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    int sep = line.IndexOf("->", StringComparison.Ordinal);
+                    int sepLen = 2;
+                    if (sep < 0) { sep = line.IndexOf('='); sepLen = 1; }
+                    if (sep <= 0 || sep >= line.Length - sepLen) continue;
+                    string from = line.Substring(0, sep).Trim();
+                    string to = line.Substring(sep + sepLen).Trim();
+                    if (from.Length == 0 || to.Length == 0) continue;
+                    _shaderMap[from] = to;
+                }
+            }
+            // Availability is cached by bare name, so a mapping cannot invalidate it — but the
+            // warnings logged while probing are worth re-emitting after a map change.
+            _shaderAvailable.Clear();
+            if (_shaderMap.Count > 0)
+                UnifiedClipboardPlugin.LogInfo("[Unified] ShaderMap: " + _shaderMap.Count + " 条映射");
+        }
+
+        /// <summary>True when MaterialEditor itself knows this shader — <c>SetMaterialShader</c> only
+        /// accepts shaders from its own LoadedShaders list, so a name that merely exists
+        /// (Shader.Find on the game's built-ins, e.g. "Standard") is still unusable there.</summary>
+        internal static bool IsKnownToMaterialEditor(string shaderName)
+        {
+            if (string.IsNullOrEmpty(shaderName)) return false;
+            try
+            {
+                MaterialEditorPluginBase.ShaderData data;
+                return MaterialEditorPluginBase.LoadedShaders.TryGetValue(shaderName, out data)
+                    && !object.ReferenceEquals(data, null) && !object.ReferenceEquals(data.Shader, null);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// The names MaterialEditor itself offers in its shader dropdown (2026-12-29): that UI walks
+        /// <c>MaterialEditorPluginBase.XMLShaderProperties</c> (minus the synthetic "default"
+        /// bookkeeping entry), so this is the same list — ME's own <c>LoadedShaders</c> names are
+        /// merged in for safety. SortedDictionary order → alphabetical.
+        /// </summary>
+        internal static List<string> MaterialEditorShaderNames()
+        {
+            var names = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (KeyValuePair<string, Dictionary<string, MaterialEditorPluginBase.ShaderPropertyData>> kv
+                         in MaterialEditorPluginBase.XMLShaderProperties)
+                {
+                    if (string.IsNullOrEmpty(kv.Key) || kv.Key == "default") continue;
+                    if (seen.Add(kv.Key)) names.Add(kv.Key);
+                }
+            }
+            catch { }
+            try
+            {
+                foreach (KeyValuePair<string, MaterialEditorPluginBase.ShaderData> kv
+                         in MaterialEditorPluginBase.LoadedShaders)
+                {
+                    if (string.IsNullOrEmpty(kv.Key)) continue;
+                    if (seen.Add(kv.Key)) names.Add(kv.Key);
+                }
+            }
+            catch { }
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names;
+        }
+
         internal static bool IsShaderAvailable(string shaderName)
         {
             if (string.IsNullOrEmpty(shaderName)) return true;   // no shader edit -> nothing to check
@@ -374,7 +478,13 @@ namespace UnifiedClipboard
                         MaterialEditorCharaController.MaterialShader s =
                             list[i] as MaterialEditorCharaController.MaterialShader;
                         if (object.ReferenceEquals(s, null)) continue;
-                        if (!IsShaderAvailable(s.ShaderName)) { blocked.Add(kv.Key); break; }
+                        // 2026-12-29: check the shader the apply will actually use — a mapping may
+                        // point a missing shader at one this machine has.
+                        string wanted = MapShader(s.ShaderName);
+                        if (!IsShaderAvailable(wanted)) { blocked.Add(kv.Key); break; }
+                        if (!string.Equals(wanted, s.ShaderName, StringComparison.Ordinal))
+                            UnifiedClipboardPlugin.LogInfo("[Unified] shader 映射（存在性检查）: "
+                                + s.ShaderName + " → " + wanted + "（材质 " + kv.Key + "）");
                     }
                 }
                 catch (Exception ex)
@@ -915,6 +1025,28 @@ namespace UnifiedClipboard
                         // Character edits are always keyed at coordinate 0 (ME's GetCoordinateIndex).
                         t.Field("CoordinateIndex").SetValue(0);
 
+                        // 2026-12-29: shader map (类 MEBS「更换着色器」). Rewrite the entry's recorded
+                        // shader BEFORE it goes into ME's list and onto the live material, so both
+                        // halves (and any later reload) agree on the mapped shader.
+                        if (field == "MaterialShaderList")
+                        {
+                            MaterialEditorCharaController.MaterialShader sh =
+                                item as MaterialEditorCharaController.MaterialShader;
+                            if (!object.ReferenceEquals(sh, null))
+                            {
+                                string mapped = MapShader(sh.ShaderName);
+                                if (!string.Equals(mapped, sh.ShaderName, StringComparison.Ordinal))
+                                {
+                                    UnifiedClipboardPlugin.LogInfo("[Unified] shader 映射: " + sh.ShaderName
+                                        + " → " + mapped + "（材质 " + materialName + "）");
+                                    if (!IsKnownToMaterialEditor(mapped))
+                                        UnifiedClipboardPlugin.LogWarning("[Unified] shader 映射目标不在 MaterialEditor 的 shader 列表里: "
+                                            + mapped + "（ME 加载不到它，应用后材质仍然是原来的 shader）");
+                                    sh.ShaderName = mapped;
+                                }
+                            }
+                        }
+
                         // remember the original TexID before remapping, the live pass needs the bytes
                         byte[] bytes = null;
                         if (field == "MaterialTexturePropertyList")
@@ -995,6 +1127,124 @@ namespace UnifiedClipboard
             }
             catch { }
             return set;
+        }
+
+        // ==================================================================
+        // 只改着色器（2026-12-29）：着色器映射的「单独应用」按钮
+        // ==================================================================
+
+        /// <summary>The shader this material's ME edit currently records (null when ME has no shader
+        /// entry for it — then the live material's shader is the one in force).</summary>
+        private static string MeRecordedShader(MaterialEditorCharaController ctrl, string materialName)
+        {
+            if (object.ReferenceEquals(ctrl, null)) return null;
+            try
+            {
+                IList list = Traverse.Create(ctrl).Field("MaterialShaderList").GetValue() as IList;
+                if (object.ReferenceEquals(list, null)) return null;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    MaterialEditorCharaController.MaterialShader s =
+                        JetPackShims.ListElementAt(list, i) as MaterialEditorCharaController.MaterialShader;
+                    if (object.ReferenceEquals(s, null)) continue;
+                    if (s.ObjectType != MaterialEditorCharaController.ObjectType.Character) continue;
+                    if (!string.Equals(s.MaterialName, materialName, StringComparison.Ordinal)) continue;
+                    return s.ShaderName;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>
+        /// Apply ONLY the shader map to a character: no snapshot needed, nothing but the materials'
+        /// shader is touched (no floats / colours / textures / sliders / bones).  Each material is
+        /// looked at with the shader that is actually in force for it — ME's recorded edit when it
+        /// has one, otherwise the live material's shader — and if the map renames it, the mapped
+        /// name goes through MaterialEditor's own <c>SetMaterialShader</c> (which also records the
+        /// edit, so it survives a reload).
+        ///
+        /// Returns how many materials were changed; <paramref name="notes"/> carries the reasons
+        /// for anything that was skipped.
+        /// </summary>
+        internal static int ApplyShaderMapOnly(ChaControl cha, out List<string> notes)
+        {
+            notes = new List<string>();
+            if (object.ReferenceEquals(cha, null)) return 0;
+            if (_shaderMap.Count == 0)
+            {
+                notes.Add(Loc.T("着色器映射是空的（先选至少一条 from → to）",
+                                "the shader map is empty (add at least one from → to pair)"));
+                return 0;
+            }
+
+            Dictionary<string, Material> present = FindMaterials(cha);
+            MaterialEditorCharaController ctrl = GetController(cha);
+            GameObject root = cha.gameObject;
+            int changed = 0;
+            var names = new List<string>(present.Keys);
+            names.Sort(StringComparer.Ordinal);
+            for (int i = 0; i < names.Count; i++)
+            {
+                string materialName = names[i];
+                Material mat = present[materialName];
+                if (object.ReferenceEquals(mat, null)) continue;
+
+                string liveName = null;
+                try { liveName = object.ReferenceEquals(mat.shader, null) ? null : mat.shader.name; }
+                catch { }
+                string current = MeRecordedShader(ctrl, materialName);
+                if (string.IsNullOrEmpty(current)) current = liveName;
+                if (string.IsNullOrEmpty(current)) continue;
+
+                string mapped = MapShader(current);
+                if (string.Equals(mapped, current, StringComparison.Ordinal)) continue;
+                if (!IsKnownToMaterialEditor(mapped))
+                {
+                    string why = materialName + ": " + mapped
+                        + Loc.T(" 不在 MaterialEditor 的 shader 列表里，跳过",
+                                " is not in MaterialEditor's shader list — skipped");
+                    notes.Add(why);
+                    UnifiedClipboardPlugin.LogWarning("[Unified] " + why);
+                    continue;
+                }
+
+                if (!object.ReferenceEquals(ctrl, null))
+                {
+                    try
+                    {
+                        ctrl.SetMaterialShader(0, MaterialEditorCharaController.ObjectType.Character,
+                            mat, mapped, root, true);
+                        changed++;
+                        UnifiedClipboardPlugin.LogInfo("[Unified] shader 映射(只改 shader): " + current
+                            + " → " + mapped + "（材质 " + materialName + "）");
+                    }
+                    catch (Exception ex)
+                    {
+                        notes.Add(materialName + ": " + ex.Message);
+                        UnifiedClipboardPlugin.LogWarning("[Unified] shader 映射失败 (" + materialName + "): " + ex.Message);
+                    }
+                }
+                else
+                {
+                    // No MaterialEditor: change the live material only (nothing to persist it with).
+                    try
+                    {
+                        Shader sh = Shader.Find(mapped);
+                        if (object.ReferenceEquals(sh, null))
+                        {
+                            notes.Add(materialName + ": " + mapped + Loc.T(" 找不到这个 shader", " not found"));
+                            continue;
+                        }
+                        mat.shader = sh;
+                        changed++;
+                        UnifiedClipboardPlugin.LogInfo("[Unified] shader 映射(只改 shader，无 ME): " + current
+                            + " → " + mapped + "（材质 " + materialName + "）");
+                    }
+                    catch (Exception ex) { notes.Add(materialName + ": " + ex.Message); }
+                }
+            }
+            return changed;
         }
 
         /// <summary>Typed entries queued for the live pass, grouped by their ME container.</summary>

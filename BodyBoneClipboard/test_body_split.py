@@ -647,6 +647,201 @@ def main():
           "BodyMaterialNames" not in src and "CaptureBodyMaterials" not in src
           and "ClearBodyMaterials" not in src)
 
+    # ---- P14: 妆容进全选/全不选 + 窗口关闭联动工具栏图标（2026-12-28）----
+    reg = read("UnifiedUiRegistration.cs")
+    setall = re.search(r"private static void SetAll\(bool value\)\s*\{(.*?)\n        \}", ui, re.S)
+    sb = setall.group(1) if setall else ""
+    check("P14a.setall_makeup", "全选/全不选 覆盖 妆容（Options.Makeup = value）",
+          True, "Options.Makeup = value" in sb, "Options.Makeup = value" in sb)
+    groups_ok = all(t in sb for t in ("Options.Head = Options.Mouth = Options.Bust = value",
+                                      "Options.BodyParts", "Options.ColorParts",
+                                      "Options.MaterialParts", "Options.Makeup = value"))
+    check("P14b.setall_all_groups", "SetAll 覆盖全部内容组（头部/嘴巴/胸部/身体/颜色/材质/妆容）",
+          True, groups_ok, groups_ok)
+    check("P14c.enabledchanged_field", "窗口 enabled 变化有回调点（UnifiedClipboardUI.EnabledChanged）",
+          True, "internal static Action<bool> EnabledChanged" in ui,
+          "internal static Action<bool> EnabledChanged" in ui)
+    ondis = re.search(r"private void OnDisable\(\)\s*\{([^}]*)\}", ui, re.S)
+    check("P14d.onDisable_notify", "OnDisable 通知注册层（X 关窗口 → 图标弹起）",
+          True, ondis is not None and "EnabledChanged" in ondis.group(1),
+          ondis.group(1).strip()[:80] if ondis else None)
+    onen = re.search(r"protected override void OnEnable\(\)\s*\{([^}]*)\}", ui, re.S)
+    check("P14e.onEnable_notify", "OnEnable 先 base.OnEnable() 再通知（打开 → 图标按下）",
+          True, onen is not None and "base.OnEnable();" in onen.group(1)
+          and "EnabledChanged" in onen.group(1),
+          onen.group(1).strip()[:80] if onen else None)
+    check("P14f.registration_wires", "注册层把 SyncToggles 挂到 EnabledChanged",
+          True, "UnifiedClipboardUI.EnabledChanged = SyncToggles;" in reg,
+          "UnifiedClipboardUI.EnabledChanged = SyncToggles;" in reg)
+    check("P14g.studio_toggle_saved", "Studio 工具栏开关（AddLeftToolbarToggle 返回值 ToolbarToggle）被保存",
+          True, "ToolbarToggle toggle = CustomToolbarButtons.AddLeftToolbarToggle" in reg
+          and "_studioToggle = toggle;" in reg,
+          "ToolbarToggle toggle = CustomToolbarButtons.AddLeftToolbarToggle" in reg
+          and "_studioToggle = toggle;" in reg)
+    check("P14h.maker_toggle_saved", "Maker 侧边栏开关被保存",
+          True, "_makerToggle = toggle;" in reg, "_makerToggle = toggle;" in reg)
+    check("P14i.sync_guard", "SyncToggles 值相同就不写（防止和 toggle 回调互触发）",
+          True, reg.count("!= windowEnabled") >= 2, reg.count("!= windowEnabled"))
+    check("P14j.sync_try_catch", "SyncToggles 有 try/catch（toggle 已销毁时不进 IMGUI 循环）",
+          True, re.search(r"private static void SyncToggles\(bool windowEnabled\)\s*\{[^}]*try", reg, re.S) is not None,
+          re.search(r"private static void SyncToggles\(bool windowEnabled\)\s*\{[^}]*try", reg, re.S) is not None)
+
+    # ---- P15: mod 列表条目的稳定身份 = Sideloader (GUID, Slot)（2026-12-28，skill.md §106）----
+    ids = read("ChaListIds.cs")
+    sid = read("SideloaderIdentity.cs") if os.path.exists(os.path.join(HERE, "SideloaderIdentity.cs")) else ""
+    check("P15a.reflection_only", "SideloaderIdentity 只靠反射找 UniversalAutoResolver（不引用 Sideloader.dll）",
+          True, 'GetType("Sideloader.AutoResolver.UniversalAutoResolver"' in sid and "using Sideloader" not in sid,
+          'reflection=' + str('GetType("Sideloader.AutoResolver.UniversalAutoResolver"' in sid)
+          + " using=" + str("using Sideloader" in sid))
+    check("P15b.capture_identity", "捕获 mod 段 id 时同时记 GUID+Slot（ListGuids/ListSlots）",
+          True, "snap.ListGuids[key] = swGuid;" in ids and "snap.ListSlots[key] = swSlot;" in ids,
+          "ListGuids=" + str("snap.ListGuids[key] = swGuid;" in ids)
+          + " ListSlots=" + str("snap.ListSlots[key] = swSlot;" in ids))
+    check("P15c.snapshot_fields", "快照模型带 ListGuids/ListSlots，旧快照缺字段自动补空表",
+          True, "public Dictionary<string, string> ListGuids" in src
+          and "public Dictionary<string, int> ListSlots" in src
+          and "if (object.ReferenceEquals(ListGuids, null)) ListGuids = new Dictionary<string, string>();" in src
+          and "if (object.ReferenceEquals(ListSlots, null)) ListSlots = new Dictionary<string, int>();" in src,
+          "model=" + str("public Dictionary<string, string> ListGuids" in src)
+          + " ensure=" + str("if (object.ReferenceEquals(ListGuids, null))" in src))
+    step15 = ids.find("1.5) Sideloader identity")
+    step2 = ids.find("2) collect every entry carrying that name")
+    check("P15d.resolve_order", "还原时 GUID+Slot 在名称查找之前（名称/序号路径降为兜底）",
+          True, step15 > 0 and step2 > step15 and "SideloaderIdentity.ResolveBySlot(" in ids[step15:step2],
+          "step15=%d step2=%d" % (step15, step2))
+    check("P15e.name_validation", "GUID+Slot 命中的条目还要校验名称，不符就退回名称解析",
+          True, "gName == name" in ids[step15:step2] and "改按名称解析" in ids[step15:step2],
+          "checks_name=" + str("gName == name" in ids[step15:step2]))
+    check("P15f.log_self_evidence", "换 id 时写日志自证（“按 GUID+Slot 重新解析”）",
+          True, "列表 id 按 GUID+Slot 重新解析" in ids, "列表 id 按 GUID+Slot 重新解析" in ids)
+    ver = re.search(r'public const string Version = "([\d.]+)"', src)
+    vtuple = tuple(int(x) for x in ver.group(1).split(".")) if ver else (0,)
+    check("P15g.version", "版本 ≥ 1.3.6（GUID+Slot 身份进入正式版）",
+          True, vtuple >= (1, 3, 6), ver.group(1) if ver else None)
+
+    # ---- P16: 着色器映射（类 MEBS）+ UncensorSelector 身体选择（2026-12-29）----
+    msrc = read("MaterialSupport.cs")
+    usrc = read("UncensorBodySupport.cs") if os.path.exists(os.path.join(HERE, "UncensorBodySupport.cs")) else ""
+    check("P16a.shader_map_parse", "ShaderMap 文本解析（from=to / from -> to，表大小写不敏感）",
+          True, "SetShaderMapText" in msrc and "StringComparer.OrdinalIgnoreCase" in msrc
+          and 'IndexOf("->", StringComparison.Ordinal)' in msrc,
+          "SetShaderMapText=" + str("SetShaderMapText" in msrc))
+    check("P16b.shader_map_applied_live", "应用材质时把 MaterialShaderList 的 ShaderName 换成映射目标",
+          True, 'if (field == "MaterialShaderList")' in msrc and "sh.ShaderName = mapped;" in msrc,
+          "write=" + str("sh.ShaderName = mapped;" in msrc))
+    check("P16c.shader_map_missing_check", "缺失 shader 检查用映射后的名字（映射到本机有的 shader 就不再被跳过）",
+          True, "string wanted = MapShader(s.ShaderName);" in msrc
+          and "if (!IsShaderAvailable(wanted)) { blocked.Add(kv.Key); break; }" in msrc,
+          "wanted=" + str("string wanted = MapShader(s.ShaderName);" in msrc))
+    check("P16d.shader_map_config", "配置项 General/ShaderMap + 运行时开关（启动时解析、变更时重新解析）",
+          True, 'Config.Bind("General", "ShaderMap"' in src
+          and "MaterialSupport.SetShaderMapText(ShaderMapConfig.Value);" in src
+          and "ShaderMapConfig.SettingChanged" in src,
+          "config=" + str('Config.Bind("General", "ShaderMap"' in src))
+    check("P16e.uncensor_api", "UncensorBodySupport 读 BodyDictionary、读写 BodyGUID、调用 UpdateUncensor",
+          True, 'GetField("BodyDictionary"' in usrc and 'GetProperty("BodyGUID"' in usrc
+          and "GetMethod(\"UpdateUncensor\"" in usrc,
+          "len=%d" % len(usrc))
+    check("P16f.uncensor_before_reload", "应用时先写 UncensorSelector 身体、再走重读（卡片保存才会带上 BodyGUID）",
+          True, src.find("UncensorBodySupport.SetGuid(cha, chosen)") > 0
+          and src.find("StartReloadFromTempCard(cha, snap, eff, doSliders)") > src.find("UncensorBodySupport.SetGuid(cha, chosen)"),
+          "setguid=%d reload=%d" % (src.find("UncensorBodySupport.SetGuid(cha, chosen)"),
+                                    src.find("StartReloadFromTempCard(cha, snap, eff, doSliders)")))
+    check("P16g.uncensor_after_reload", "重读收尾再校验一次（卡片没带上就补写）",
+          True, "UncensorBodySupport.EnsureAfterReload(cha);" in src,
+          "ensure=" + str("UncensorBodySupport.EnsureAfterReload(cha);" in src))
+    check("P16h.uncensor_ui", "界面：勾选框 + 身体下拉列表（只在装了 UncensorSelector 时出现）",
+          True, "if (UncensorBodySupport.Available)" in ui and "UncensorBodySupport.List()" in ui
+          and "ReplaceUncensorBody" in ui and "UncensorBodyGuid" in ui,
+          "ui=" + str("UncensorBodySupport.Available" in ui))
+    check("P16i.uncensor_config", "配置项 ReplaceUncensorBody / UncensorBodyGuid（默认关）",
+          True, 'Config.Bind("General", "ReplaceUncensorBody", false' in src
+          and 'Config.Bind("General", "UncensorBodyGuid", ""' in src,
+          "cfg=" + str('Config.Bind("General", "ReplaceUncensorBody", false' in src))
+    check("P16j.version", "版本 ≥ 1.4.0（着色器映射 + UncensorSelector 身体）",
+          True, vtuple >= (1, 4, 0), ver.group(1) if ver else None)
+
+    # ---- P17: 着色器映射用 ME 的 shader 下拉 + 筛选框（2026-12-29 第二轮）----
+    check("P17a.me_shader_list", "shader 列表取自 MaterialEditor 自己的下拉（XMLShaderProperties 去掉 default）",
+          True, "internal static List<string> MaterialEditorShaderNames()" in msrc
+          and "MaterialEditorPluginBase.XMLShaderProperties" in msrc
+          and 'kv.Key == "default"' in msrc,
+          "list=" + str("MaterialEditorShaderNames" in msrc))
+    check("P17b.both_sides_are_selectors", "from / to 都是按钮式选择器（不再是文本框）",
+          True, "row.From.Length == 0 ? Loc.T(\"(选源 shader)\"" in ui
+          and "row.To.Length == 0 ? Loc.T(\"(选目标 shader)\"" in ui
+          and "_shaderMapText" not in ui,
+          "selectors=" + str("(选源 shader)" in ui) + " oldTextAreaGone=" + str("_shaderMapText" not in ui))
+    check("P17c.picker_with_filter", "选择器带筛选框（空格分隔多词、大小写不敏感）",
+          True, "private void DrawShaderPicker()" in ui
+          and "_shaderPickFilter = GUILayout.TextField" in ui
+          and "private static bool ShaderNameMatches(string name, string filter)" in ui
+          and "filter.ToLowerInvariant().Split(new[] { ' ', '\\t' }" in ui,
+          "picker=" + str("DrawShaderPicker" in ui))
+    check("P17d.pick_commits", "选完立即写回 cfg（CommitShaderRows → SetShaderMapText + ShaderMapConfig）",
+          True, "private void CommitShaderRows()" in ui
+          and "MaterialSupport.SetShaderMapText(text);" in ui
+          and "UnifiedClipboardPlugin.ShaderMapConfig.Value = text;" in ui,
+          "commit=" + str("CommitShaderRows" in ui))
+    check("P17e.rows_roundtrip_cfg", "行表与 cfg 文本互读（外部改 cfg 会重读；空行/半截行不落库）",
+          True, "private void ReloadShaderRowsFromConfig()" in ui
+          and "if (_shaderRowsSyncedText == null || cfgText != _shaderRowsSyncedText)" in ui
+          and "if (string.IsNullOrEmpty(row.From) || string.IsNullOrEmpty(row.To)) continue;" in ui,
+          "reload=" + str("ReloadShaderRowsFromConfig" in ui))
+    check("P17f.add_remove_rows", "可增删映射行（+ 添加映射 / × / 清空映射）",
+          True, '"+ 添加映射"' in ui and 'Loc.T("清空映射", "Clear map")' in ui
+          and 'GUILayout.Button("×", GUILayout.Width(22))' in ui,
+          "rows ok")
+
+    # ---- P18: 着色器映射的「单独应用」+ 快照「覆盖保存」（2026-12-29 第三轮）----
+    check("P18a.shader_only_api", "ApplyShaderMapOnly：按 ME 记录的 shader（没有就用 live）查映射，只走 SetMaterialShader",
+          True, "internal static int ApplyShaderMapOnly(ChaControl cha, out List<string> notes)" in msrc
+          and "private static string MeRecordedShader(MaterialEditorCharaController ctrl, string materialName)" in msrc
+          and "if (string.IsNullOrEmpty(current)) current = liveName;" in msrc
+          and "ctrl.SetMaterialShader(0, MaterialEditorCharaController.ObjectType.Character," in msrc
+          and "if (!IsKnownToMaterialEditor(mapped))" in msrc,
+          "api=" + str("ApplyShaderMapOnly" in msrc))
+    check("P18b.shader_only_ui", "着色器映射区有单独的应用按钮（DoApplyShaderMap），反馈带材质数与跳过原因",
+          True, "private void DoApplyShaderMap(ChaControl target, string targetName)" in ui
+          and 'Loc.T("应用映射(只改 shader)", "Apply map (shaders only)")' in ui
+          and "int changed = MaterialSupport.ApplyShaderMapOnly(target, out notes);" in ui,
+          "ui=" + str("DoApplyShaderMap" in ui))
+    check("P18c.overwrite_store", "UnifiedStore.OverwriteAtAndSave：标签跟着老行走、保存失败回滚内存",
+          True, "internal static bool OverwriteAtAndSave(int index, UnifiedSnapshot fresh, string expectedLabel = null)" in src
+          and "fresh.Label = oldLabel;" in src
+          and "Snapshots[index] = old;" in src,
+          "store=" + str("OverwriteAtAndSave" in src))
+    check("P18d.overwrite_ui", "快照行多一个「覆盖」按钮（两步确认，和删除同一套路），成功后换导出勾选的 key",
+          True, "private void DoOverwrite(int index, ChaControl target, string targetName)" in ui
+          and 'Loc.T("覆盖", "Update")' in ui
+          and "private int _pendingOverwrite = -1;" in ui
+          and "if (_exportPicked.Remove(oldKey)) _exportPicked.Add(SnapKey(fresh));" in ui
+          and "DoOverwrite(overwriteIndex, target, targetName);" in ui,
+          "ui=" + str("DoOverwrite" in ui))
+    check("P18e.overwrite_identity", "覆盖也做身份回带（标签不符就拒绝）",
+          True, "UnifiedClipboardPlugin.LogWarning(\"[Unified] overwrite REFUSED: index \"" in src
+          and "if (expectedLabel != null && !string.Equals(oldLabel, expectedLabel, StringComparison.Ordinal))" in src,
+          "identity ok")
+    check("P18f.version", "版本 ≥ 1.4.2（单独应用着色器映射 + 快照覆盖保存）",
+          True, vtuple >= (1, 4, 2), ver.group(1) if ver else None)
+
+    # ---- P19: 映射行 ↔ 换位 + 窗口拉长（2026-12-30）----
+    check("P19a.swap_button", "每行有 ↔ 按钮（带 tooltip），点击走 SwapShaderRow",
+          True, 'new GUIContent("↔"' in ui and "SwapShaderRow(i);" in ui
+          and 'Loc.T("交换这一行的源/目标"' in ui,
+          "swap button=" + str('new GUIContent("↔"' in ui))
+    check("P19b.swap_impl", "SwapShaderRow：对调 From/To 后立即 CommitShaderRows（落库并回读）",
+          True, "internal void SwapShaderRow(int index)" in ui
+          and "string t = row.From;" in ui and "row.From = row.To;" in ui and "row.To = t;" in ui
+          and ui.count("CommitShaderRows();") >= 4,
+          "impl=" + str("internal void SwapShaderRow" in ui))
+    check("P19c.window_taller", "默认窗口拉长（高 ≥ 800，按屏幕高度夹；宽 ≥ 560）",
+          True, "Mathf.Min(900f, screenRect.height - 80f)" in ui and "float width = 560f;" in ui
+          and "if (height < 480f) height = 480f;" in ui,
+          "rect ok")
+    check("P19d.version", "版本 ≥ 1.4.3（↔ 换位 + 窗口拉长）",
+          True, vtuple >= (1, 4, 3), ver.group(1) if ver else None)
+
     total = len(RESULTS)
     passed = sum(1 for r in RESULTS if r["pass"])
     out = {"schema": "unified_clipboard/body_split_tests",

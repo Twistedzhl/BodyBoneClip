@@ -48,7 +48,7 @@ namespace UnifiedClipboard
         /// <summary>1.3.1 (2026-12-13): bust apply now also syncs Pushup's "advanced" per-outfit
         /// cloth data, which otherwise overwrites shapeValueBody[4..13] with the outfit's own
         /// BodyData and makes a bust apply look like a no-op. 1.3.0 was the bilingual UI.</summary>
-        public const string Version = "1.3.3";
+        public const string Version = "1.4.3";
 
         /// <summary>
         /// Display name, used everywhere the plugin identifies itself to the user (BepInEx log,
@@ -100,6 +100,17 @@ namespace UnifiedClipboard
         /// <summary>2026-12-13: UI language, "zh" (default) or "en". Switched from the window and
         /// persisted here; read by <see cref="Loc"/>.</summary>
         internal static ConfigEntry<string> LanguageConfig;
+
+        /// <summary>2026-12-29: 着色器映射。每行 "from=to"（也认 "-&gt;"），# 注释。应用材质时把快照里
+        /// 记的 shader 换成映射目标（类 MEBS 的「更换着色器」）。空 = 不映射。</summary>
+        internal static ConfigEntry<string> ShaderMapConfig;
+
+        /// <summary>2026-12-29: 应用数据时是否同时把角色换成 UncensorSelector 的指定身体。</summary>
+        internal static ConfigEntry<bool> ReplaceUncensorBodyConfig;
+        /// <summary>2026-12-29: 选中的 UncensorSelector 身体 GUID（BodyDictionary 的 key）。</summary>
+        internal static ConfigEntry<string> UncensorBodyGuidConfig;
+        internal static bool ReplaceUncensorBody;
+        internal static string UncensorBodyGuid = "";
 
         private void Awake()
         {
@@ -172,6 +183,18 @@ namespace UnifiedClipboard
                 + "不开的话，这类服装会把衣服里存的胸型覆盖回滑块上，看上去就是\"应用胸部没生效\"。\n"
                 + "只影响开了 Advanced 的那几套服装；其它服装的推挤设置不动。");
 
+            // 2026-12-29: 着色器映射。勾在界面上「着色器映射」里编辑，也可以直接改 cfg 的这一项。
+            ShaderMapConfig = Config.Bind("General", "ShaderMap", "",
+                "应用材质时把快照里记的 shader 换成另一个（类似 MEBS 的「更换着色器」）。一行一条 from=to，例如：\n"
+                + "Shader Forge/main_hair=xukmi/HairStandard\n"
+                + "也接受 \"from -> to\"；# 开头是注释。留空 = 不映射。");
+
+            // 2026-12-29: 应用数据的同时替换 UncensorSelector 身体（勾选框 + 身体下拉）。
+            ReplaceUncensorBodyConfig = Config.Bind("General", "ReplaceUncensorBody", false,
+                "应用数据时同时把角色换成下面 UncensorBodyGuid 指定的 UncensorSelector 身体。默认关。");
+            UncensorBodyGuidConfig = Config.Bind("General", "UncensorBodyGuid", "",
+                "要替换成的 UncensorSelector 身体（mod GUID 或内置 Default.Body.Female 等）。界面里用下拉选择。");
+
             string def = Path.Combine(Paths.GameRootPath, "UserData\\UnifiedClipboard");
             _libraryPath = Config.Bind("General", "LibraryPath", def,
                 "Folder used by Import/Export.");
@@ -184,6 +207,9 @@ namespace UnifiedClipboard
             MaterialSupport.IncrementalMaterials = IncrementalMaterialsConfig.Value;
             ReloadAfterApply = ReloadAfterApplyConfig.Value;
             FullApplyData = FullApplyDataConfig.Value;
+            MaterialSupport.SetShaderMapText(ShaderMapConfig.Value);
+            ReplaceUncensorBody = ReplaceUncensorBodyConfig.Value;
+            UncensorBodyGuid = UncensorBodyGuidConfig.Value ?? "";
             if (!ReferenceEquals(SyncPushupClothConfig, null))
                 UnifiedEngine.SyncPushupClothData = SyncPushupClothConfig.Value;
             MaterialSupport.SetParameterOnlyText(ParameterOnlyMaterialsConfig.Value);
@@ -224,6 +250,21 @@ namespace UnifiedClipboard
             {
                 FullApplyData = FullApplyDataConfig.Value;
                 Log.LogInfo("[Unified] FullApplyData = " + FullApplyDataConfig.Value);
+            };
+            ShaderMapConfig.SettingChanged += delegate
+            {
+                MaterialSupport.SetShaderMapText(ShaderMapConfig.Value);
+                Log.LogInfo("[Unified] ShaderMap = " + MaterialSupport.ShaderMapCount + " 条");
+            };
+            ReplaceUncensorBodyConfig.SettingChanged += delegate
+            {
+                ReplaceUncensorBody = ReplaceUncensorBodyConfig.Value;
+                Log.LogInfo("[Unified] ReplaceUncensorBody = " + ReplaceUncensorBody);
+            };
+            UncensorBodyGuidConfig.SettingChanged += delegate
+            {
+                UncensorBodyGuid = UncensorBodyGuidConfig.Value ?? "";
+                Log.LogInfo("[Unified] UncensorBodyGuid = " + UncensorBodyGuid);
             };
             SyncPushupClothConfig.SettingChanged += delegate
             {
@@ -439,6 +480,28 @@ namespace UnifiedClipboard
         /// </summary>
         public Dictionary<string, string> ListNames = new Dictionary<string, string>();
         public Dictionary<string, int> ListCats = new Dictionary<string, int>();
+
+        /// <summary>
+        /// Position of the id among the entries that share its name in that category (id ascending).
+        ///
+        /// Names are NOT unique: the mole list (mt_mole 415) holds FIVE entries called 「タイプＮ」
+        /// (ids 100083159 / 173 / 200 / 214 / 229 in one session).  Looking a name up and taking
+        /// the first hit therefore restored a *different* mole — the 2026-12-27 bug ("applied my
+        /// own backup and the mole changed").  Every mod id shifts by the SAME delta between
+        /// sessions (measured: all face ids -321, all 7249 co_top ids -830), so the rank inside
+        /// the same-name group survives a restart while the numbers do not.
+        /// </summary>
+        public Dictionary<string, int> ListRanks = new Dictionary<string, int>();
+
+        /// <summary>
+        /// Sideloader identity of the same mod-range ids (2026-12-28, skill.md §106): the mod's
+        /// manifest GUID and the entry's original slot inside that mod's own list file.
+        /// (GUID, Slot, CategoryNo) is unique AND stable across launches — the model every
+        /// backup/restore plugin is expected to store.  Absent on snapshots written before this
+        /// (null after deserialization) = the name+rank path decides, exactly as before.
+        /// </summary>
+        public Dictionary<string, string> ListGuids = new Dictionary<string, string>();
+        public Dictionary<string, int> ListSlots = new Dictionary<string, int>();
         public Dictionary<string, float> FaceFloats = new Dictionary<string, float>();
         public Dictionary<string, bool> FaceBools = new Dictionary<string, bool>();
         public Dictionary<string, float[]> FaceLayout = new Dictionary<string, float[]>();   // Vector4 as 4 floats
@@ -450,6 +513,17 @@ namespace UnifiedClipboard
         /// changes how the other pupil fields are interpreted, not a value among them.
         /// </summary>
         public Dictionary<string, bool> FaceFlags = new Dictionary<string, bool>();
+
+        // --- 妆容 (2026-12-27) ---
+        // ChaFileFace.baseMakeup = ChaFileMakeup: 化粧 tab (eyeshadow / cheek / lip + two paint
+        // layers).  The ホクロ half (moleId / moleColor / moleLayout) is NOT duplicated here — it
+        // stays in FaceInts / FaceColors / FaceLayout exactly as before (so old readers still see
+        // it), and the engine routes it to this group instead of 头部颜色.
+        public Dictionary<string, int> MakeupInts = new Dictionary<string, int>();
+        public Dictionary<string, float[]> MakeupColors = new Dictionary<string, float[]>();
+        public Dictionary<string, int[]> MakeupIntArrays = new Dictionary<string, int[]>();
+        public Dictionary<string, float[][]> MakeupColorArrays = new Dictionary<string, float[][]>();
+        public Dictionary<string, float[][]> MakeupLayouts = new Dictionary<string, float[][]>();
 
         // --- 骨骼 ---
         public List<BoneEntry> Bones = new List<BoneEntry>();
@@ -489,11 +563,18 @@ namespace UnifiedClipboard
             if (object.ReferenceEquals(FaceInts, null)) FaceInts = new Dictionary<string, int>();
             if (object.ReferenceEquals(ListNames, null)) ListNames = new Dictionary<string, string>();
             if (object.ReferenceEquals(ListCats, null)) ListCats = new Dictionary<string, int>();
+            if (object.ReferenceEquals(ListRanks, null)) ListRanks = new Dictionary<string, int>();
+            if (object.ReferenceEquals(ListGuids, null)) ListGuids = new Dictionary<string, string>();
+            if (object.ReferenceEquals(ListSlots, null)) ListSlots = new Dictionary<string, int>();
             if (object.ReferenceEquals(FaceFloats, null)) FaceFloats = new Dictionary<string, float>();
             if (object.ReferenceEquals(FaceBools, null)) FaceBools = new Dictionary<string, bool>();
             if (object.ReferenceEquals(FaceLayout, null)) FaceLayout = new Dictionary<string, float[]>();
             if (object.ReferenceEquals(FaceFlags, null)) FaceFlags = new Dictionary<string, bool>();
-            if (object.ReferenceEquals(Vector4Arrays, null)) Vector4Arrays = new Dictionary<string, float[][]>();
+            if (object.ReferenceEquals(MakeupInts, null)) MakeupInts = new Dictionary<string, int>();
+            if (object.ReferenceEquals(MakeupColors, null)) MakeupColors = new Dictionary<string, float[]>();
+            if (object.ReferenceEquals(MakeupIntArrays, null)) MakeupIntArrays = new Dictionary<string, int[]>();
+            if (object.ReferenceEquals(MakeupColorArrays, null)) MakeupColorArrays = new Dictionary<string, float[][]>();
+            if (object.ReferenceEquals(MakeupLayouts, null)) MakeupLayouts = new Dictionary<string, float[][]>();            if (object.ReferenceEquals(Vector4Arrays, null)) Vector4Arrays = new Dictionary<string, float[][]>();
             if (object.ReferenceEquals(Materials, null)) Materials = new Dictionary<string, MaterialPayload>();
             if (object.ReferenceEquals(Bones, null)) Bones = new List<BoneEntry>();
 
@@ -505,6 +586,10 @@ namespace UnifiedClipboard
             DropNullValues(ColorArrays);
             DropNullValues(FaceLayout);
             DropNullValues(Vector4Arrays);
+            DropNullValues(MakeupColors);
+            DropNullValues(MakeupIntArrays);
+            DropNullValues(MakeupColorArrays);
+            DropNullValues(MakeupLayouts);
             DropNullValues(Materials);
             for (int i = Bones.Count - 1; i >= 0; i--)
                 if (object.ReferenceEquals(Bones[i], null)) Bones.RemoveAt(i);
@@ -581,25 +666,31 @@ namespace UnifiedClipboard
         /// <summary>The seven face colours on ChaFileFace.</summary>
         public static bool FaceColors = true;
 
+        /// <summary>妆容 (2026-12-27): ホクロ + 化粧 (baseMakeup). Separate from the colour buckets
+        /// because makeup colours are their own group now.</summary>
+        public static bool Makeup = true;
+
         /// <summary>Set the three colour buckets from MCP-style category names. Recognised names:
-        /// "skin", "body_colors", "face_colors". A null/empty list means "all" (the default),
-        /// matching the old plugin's behaviour of leaving every toggle at its default.</summary>
+        /// "skin", "body_colors", "face_colors" (and "makeup" for the 妆容 group). A null/empty
+        /// list means "all" (the default), matching the old plugin's behaviour of leaving every
+        /// toggle at its default.</summary>
         public static void SetCategories(System.Collections.Generic.List<string> categories)
         {
             if (object.ReferenceEquals(categories, null) || categories.Count == 0)
             {
-                SkinDetail = BodyColors = FaceColors = true;
+                SkinDetail = BodyColors = FaceColors = Makeup = true;
                 return;
             }
             SkinDetail = categories.Contains("skin");
             BodyColors = categories.Contains("body_colors");
             FaceColors = categories.Contains("face_colors");
+            Makeup = categories.Contains("makeup");
         }
 
         /// <summary>Restore the default (everything on).</summary>
         public static void Reset()
         {
-            Sliders = Bones = SkinDetail = BodyColors = FaceColors = true;
+            Sliders = Bones = SkinDetail = BodyColors = FaceColors = Makeup = true;
         }
     }
 
@@ -1142,6 +1233,37 @@ namespace UnifiedClipboard
             return false;
         }
 
+        /// <summary>
+        /// 用一份新捕获覆盖第 index 条快照（2026-12-29，「覆盖保存」按钮）：行位置与名字保留，
+        /// 内容（含 CapturedAt）换成新的。和改名/删除一样做身份回带 —— 标签不符（索引错位）就拒绝，
+        /// 保存失败则把旧快照放回内存，保证内存与磁盘一致。
+        /// </summary>
+        internal static bool OverwriteAtAndSave(int index, UnifiedSnapshot fresh, string expectedLabel = null)
+        {
+            if (index < 0 || index >= Snapshots.Count || object.ReferenceEquals(fresh, null)) return false;
+            UnifiedSnapshot old = Snapshots[index];
+            if (object.ReferenceEquals(old, null)) return false;
+
+            string oldLabel = old.Label ?? "";
+            if (expectedLabel != null && !string.Equals(oldLabel, expectedLabel, StringComparison.Ordinal))
+            {
+                UnifiedClipboardPlugin.LogWarning("[Unified] overwrite REFUSED: index " + index
+                    + " label mismatch (expected '" + expectedLabel + "', found '" + oldLabel + "')");
+                return false;
+            }
+
+            fresh.Label = oldLabel;   // 名字跟着这一行走
+            Snapshots[index] = fresh;
+            if (Save())
+            {
+                UnifiedClipboardPlugin.LogWarning("[Unified] snapshot OVERWRITTEN: index " + index
+                    + " label '" + oldLabel + "'");
+                return true;
+            }
+            Snapshots[index] = old;
+            return false;
+        }
+
         private static void TryDelete(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }
         private static bool TryMove(string from, string to) { try { File.Move(from, to); return true; } catch { return false; } }
     }
@@ -1276,6 +1398,21 @@ namespace UnifiedClipboard
         private static readonly string[] FaceBoolFields = { "doubleTooth" };
         private static readonly string FaceLayoutField = "moleLayout";
         private static readonly string FacePupilSameField = "isPupilSameSetting";
+
+        // ---- 妆容 (baseMakeup = ChaFileMakeup, 2026-12-27) ----
+        // 化粧 tab: eyeshadow / cheek / lip pick an id + colour; the two face-paint layers carry
+        // an id, a colour and a Vector4 layout each.  Checked field-by-field against the game's
+        // ChaFileMakeup (Assembly-CSharp).
+        private static readonly string[] MakeupIntFields = { "eyeshadowId", "cheekId", "lipId" };
+        private static readonly string[] MakeupColorFields = { "eyeshadowColor", "cheekColor", "lipColor" };
+        private const string MakeupPaintIdField = "paintId";
+        private const string MakeupPaintColorField = "paintColor";
+        private const string MakeupPaintLayoutField = "paintLayout";
+
+        /// <summary>Face keys that belong to 妆容, not 头部颜色: the ホクロ layer.
+        /// moleLayout lives in FaceLayout, the other two in FaceColors / FaceInts.</summary>
+        private const string MoleColorField = "moleColor";
+        private static readonly string MoleIdField = "moleId";
 
         /// <summary>ChaFileBody.paintLayout — a Vector4[] carrying each paint layer's offset/scale.
         /// Missing from every snapshot before 2026-10-30.</summary>
@@ -1464,6 +1601,61 @@ namespace UnifiedClipboard
                     else skipped++;
                 }
 
+                // --- 妆容 (2026-12-27): ホクロ (mole) + 化粧 (ChaFileFace.baseMakeup) ---
+                // The mole keeps its old home (FaceInts / FaceColors / FaceLayout — what 头部颜色
+                // has always written, so an older reader still finds it); the 妆容 group owns it
+                // now instead of 头部颜色.  baseMakeup is new: ChaFileMakeup is the 化粧 tab.
+                if (wantSliders && opt.Makeup)
+                {
+                    // 头部颜色 unticked → the mole was not read above, so read it here: "only
+                    // 妆容" captures must still carry it.
+                    if (!colorHead)
+                    {
+                        int moleId = ToInt(Get(face, MoleIdField));
+                        snap.FaceInts[MoleIdField] = moleId;
+                        ChaListIds.Remember(cha, snap, "face", MoleIdField, moleId);
+                        float[] moleColor = ReadColor(face, MoleColorField);
+                        if (!ReferenceEquals(moleColor, null)) snap.FaceColors[MoleColorField] = moleColor; else skipped++;
+                        float[] moleLayout = ReadVector4(face, FaceLayoutField);
+                        if (!ReferenceEquals(moleLayout, null)) snap.FaceLayout[FaceLayoutField] = moleLayout; else skipped++;
+                    }
+
+                    object makeup = Get(face, "baseMakeup");
+                    if (object.ReferenceEquals(makeup, null)) skipped++;
+                    else
+                    {
+                        for (int i = 0; i < MakeupIntFields.Length; i++)
+                        {
+                            object v = Get(makeup, MakeupIntFields[i]);
+                            if (object.ReferenceEquals(v, null)) { skipped++; continue; }
+                            int iv = ToInt(v);
+                            snap.MakeupInts[MakeupIntFields[i]] = iv;
+                            ChaListIds.Remember(cha, snap, "makeup", MakeupIntFields[i], iv);
+                        }
+                        for (int i = 0; i < MakeupColorFields.Length; i++)
+                        {
+                            float[] rgba = ReadColor(makeup, MakeupColorFields[i]);
+                            if (ReferenceEquals(rgba, null)) { skipped++; continue; }
+                            snap.MakeupColors[MakeupColorFields[i]] = rgba;
+                        }
+                        int[] paintId = Get(makeup, MakeupPaintIdField) as int[];
+                        if (ReferenceEquals(paintId, null)) skipped++;
+                        else
+                        {
+                            int[] copy = (int[])paintId.Clone();
+                            snap.MakeupIntArrays[MakeupPaintIdField] = copy;
+                            for (int k = 0; k < copy.Length; k++)
+                                ChaListIds.Remember(cha, snap, "makeup", MakeupPaintIdField + k, copy[k]);
+                        }
+                        float[][] paintColor = ReadColorArray(makeup, MakeupPaintColorField);
+                        if (ReferenceEquals(paintColor, null)) skipped++;
+                        else snap.MakeupColorArrays[MakeupPaintColorField] = paintColor;
+                        float[][] paintLayout = ReadVector4Array(makeup, MakeupPaintLayoutField);
+                        if (ReferenceEquals(paintLayout, null)) skipped++;
+                        else snap.MakeupLayouts[MakeupPaintLayoutField] = paintLayout;
+                    }
+                }
+
                 // --- bones ---
                 // Any shape group may carry bones; GroupAcceptsBone decides which ones.
                 if (wantBones && (opt.Head || opt.BodyParts != 0 || opt.Bust || opt.Mouth))
@@ -1556,6 +1748,10 @@ namespace UnifiedClipboard
                 parts.Add("头部颜色" + s.FaceColors.Count + "+贴图" + (s.FaceInts.Count
                     + s.FaceFloats.Count + s.FaceBools.Count + s.FaceLayout.Count + s.FaceFlags.Count));
             if (s.BodyColors.Count > 0) parts.Add("身体颜色" + s.BodyColors.Count);
+            if (s.MakeupInts.Count + s.MakeupColors.Count + s.MakeupIntArrays.Count
+                + s.MakeupColorArrays.Count + s.MakeupLayouts.Count > 0)
+                parts.Add("妆容" + (s.MakeupInts.Count + s.MakeupColors.Count + s.MakeupIntArrays.Count
+                    + s.MakeupColorArrays.Count + s.MakeupLayouts.Count));
             if (s.Ints.Count + s.Floats.Count + s.IntArrays.Count + s.Bools.Count
                 + s.ColorArrays.Count + s.Vector4Arrays.Count > 0)
                 parts.Add("皮肤细节" + (s.Ints.Count + s.Floats.Count + s.IntArrays.Count
@@ -1788,6 +1984,10 @@ namespace UnifiedClipboard
                 int colorParts = eff.ColorParts;
                 bool colorHead = (colorParts & ClipOptions.ColorPartHead) != 0;
                 bool colorBody = (colorParts & ClipOptions.ColorPartBody) != 0;
+                // 妆容 (2026-12-27): ホクロ + 化粧, its own group (colours included, so makeup
+                // colours never travel with 头部颜色 / 身体颜色).  ApplyScope.Makeup is the MCP-side
+                // category gate, the same shape as ApplyScope.FaceColors / BodyColors.
+                bool makeup = eff.Makeup && ApplyScope.Makeup;
 
                 // Group-level switches (ApplyScope) narrow the work the way the legacy plugins
                 // scoped theirs: the body plugin only touched sliders/colours, the ABMX plugin
@@ -1876,14 +2076,15 @@ namespace UnifiedClipboard
                 // Colours belong to the slider half of DataTypes (see ClipOptions.DataTypeSliders):
                 // a bone-only apply must not repaint the target either. Zeroing the two flags here
                 // covers the write, the render sync and the skin-detail log with one gate.
-                if (!doSliders) { colorHead = false; colorBody = false; }
+                if (!doSliders) { colorHead = false; colorBody = false; makeup = false; }
                 if (headFace && doSliders) ApplyFaceSliders(cha, face, snap, result, headRange);
                 if (mouthFace && doSliders) ApplyFaceSliders(cha, face, snap, result, FaceRange.Mouth);
                 if (bodySliders && doSliders) ApplyBodySliders(cha, body, snap, false, result, legacy, eff.BodyParts);
                 if (bustSliders && doSliders) ApplyBodySliders(cha, body, snap, true, result, legacy, 0);
                 if (headSize && doSliders) ApplyHeadSize(cha, body, snap, result);
                 if (bustPhysics && doSliders) ApplyBustPhysics(cha, body, snap, result);
-                if (colorHead || colorBody) ApplyColors(cha, body, face, snap, colorHead, colorBody, result);
+                if (colorHead || colorBody || makeup)
+                    ApplyColors(cha, body, face, snap, colorHead, colorBody, makeup, result);
 
                 // Writing the ChaFile colour fields alone changes nothing on screen: the body/face
                 // textures are generated from them and have to be rebuilt. Skipping this was why
@@ -1893,7 +2094,7 @@ namespace UnifiedClipboard
                 // the ones that actually exist and do the work.)
                 // A head-only colour apply still rebuilds both: the body texture is cheap and a
                 // stale face texture is the failure this call exists to prevent.
-                if (colorHead || colorBody) SyncColorRender(cha);
+                if (colorHead || colorBody || makeup) SyncColorRender(cha);
                 if (anyBones && doBones) ApplyBones(cha, snap, eff, result);
                 if (materialParts != 0) ApplyMaterials(cha, snap, materialParts, result, blockedMaterials, preservedTextures);
 
@@ -1912,6 +2113,45 @@ namespace UnifiedClipboard
                 // use is not among them, so a presence check on that list would reject good data).
                 // See AICreator/reviews/颜色丢失BUG分析.md §六 缺陷 2.
                 LogSkinDetailIds(snap, cha, colorBody);
+
+                // ---------- 3.5) UncensorSelector 身体（2026-12-29，可选） ----------
+                // Must run BEFORE the reload below: the reload writes a temp card, and
+                // UncensorSelector stores BodyGUID in the card on save (OnCardBeingSaved) and
+                // re-applies it on load (OnReload → UpdateUncensor). Setting it afterwards would be
+                // overwritten by the card's old value.
+                bool willReload = allowReload && UnifiedClipboardPlugin.ReloadAfterApply && result.Written > 0;
+                if (UnifiedClipboardPlugin.ReplaceUncensorBody)
+                {
+                    string chosen = UnifiedClipboardPlugin.UncensorBodyGuid;
+                    if (string.IsNullOrEmpty(chosen))
+                    {
+                        result.Note(Loc.T("已勾选替换 UncensorSelector 身体，但还没选身体",
+                                          "UncensorSelector body replacement is ticked but no body is picked"));
+                    }
+                    else if (!UncensorBodySupport.Available)
+                    {
+                        result.Note(Loc.T("未安装 UncensorSelector，跳过身体替换",
+                                          "UncensorSelector is not installed — body replacement skipped"));
+                    }
+                    else
+                    {
+                        string display = UncensorBodySupport.DisplayNameOf(chosen);
+                        if (UncensorBodySupport.SetGuid(cha, chosen))
+                        {
+                            // Without a following reload nothing else will rebuild the body.
+                            if (!willReload) UncensorBodySupport.NotifyChange(cha);
+                            result.Note(Loc.F("UncensorSelector 身体 → {0}", "UncensorSelector body → {0}",
+                                string.IsNullOrEmpty(display) ? chosen : display));
+                            UnifiedClipboardPlugin.LogInfo("[Unified] UncensorSelector 身体 → " + chosen
+                                + "（" + display + "），随后重读=" + willReload);
+                        }
+                        else
+                        {
+                            result.Note(Loc.T("UncensorSelector 身体写入失败（见日志）",
+                                              "UncensorSelector body write failed (see log)"));
+                        }
+                    }
+                }
 
                 // ---------- 4) 应用后重读人物（可选，2026-11-29） ----------
                 // 恋活原生的问题：直接改 chaFile / 材质后，画面与"重新读一遍卡"的结果不一致
@@ -1950,7 +2190,7 @@ namespace UnifiedClipboard
         /// </summary>
         private static ClipOptions RestorableGroups(UnifiedSnapshot snap)
         {
-            ClipOptions c = new ClipOptions { Head = false, Body = false, Bust = false, Mouth = false, Colors = false, Material = false };
+            ClipOptions c = new ClipOptions { Head = false, Body = false, Bust = false, Makeup = false, Mouth = false, Colors = false, Material = false };
 
             bool hasSliders = snap.HasBodySliders;
             // Each colour half is restorable only if its own payload exists — a snapshot taken
@@ -2005,6 +2245,13 @@ namespace UnifiedClipboard
             if ((declaredColors & ClipOptions.ColorPartBody) != 0 && hasBodyColorPayload)
                 c.ColorParts |= ClipOptions.ColorPartBody;
             c.Colors = c.ColorParts != 0;
+
+            // 妆容 (2026-12-27): restorable when the snapshot carries a makeup payload (baseMakeup
+            // dictionaries) or the ホクロ layer this group now owns.  A snapshot written before
+            // this version has no baseMakeup dictionaries, so it is "mole only" — exactly what it
+            // always restored, just under the new group.
+            c.Makeup = (object.ReferenceEquals(declared, null) ? true : declared.Makeup)
+                       && SnapHasMakeupPayload(snap);
 
             // Material: narrow the declared groups down to the ones the snapshot's payload really
             // contains.  Without this, applying a "主要材质 only" snapshot with everything ticked
@@ -2085,6 +2332,20 @@ namespace UnifiedClipboard
                 || snap.Vector4Arrays.Count > 0;
         }
 
+        /// <summary>妆容 payload: the ChaFileMakeup dictionaries plus the ホクロ keys it owns
+        /// (which live in the face dictionaries for compatibility).</summary>
+        private static bool SnapHasMakeupPayload(UnifiedSnapshot snap)
+        {
+            return snap.MakeupInts.Count > 0
+                || snap.MakeupColors.Count > 0
+                || snap.MakeupIntArrays.Count > 0
+                || snap.MakeupColorArrays.Count > 0
+                || snap.MakeupLayouts.Count > 0
+                || snap.FaceInts.ContainsKey(MoleIdField)
+                || snap.FaceColors.ContainsKey(MoleColorField)
+                || snap.FaceLayout.ContainsKey(FaceLayoutField);
+        }
+
         /// <summary>Tell the player, in the apply summary, which ticked groups the snapshot could
         /// not restore — otherwise "nothing happened" for a group is indistinguishable from silence.
         ///
@@ -2110,6 +2371,7 @@ namespace UnifiedClipboard
             if ((lostParts & ClipOptions.BodyPartHeadSize) != 0) names.Add(Loc.T("头部大小", "head size"));
             if ((lostParts & ClipOptions.BodyPartOther) != 0) names.Add(Loc.T("其他", "other"));
             if (opt.Bust && !eff.Bust) names.Add(Loc.T("胸部", "bust"));
+            if (opt.Makeup && !eff.Makeup) names.Add(Loc.T("妆容", "makeup"));
             if (opt.Mouth && !eff.Mouth) names.Add(Loc.T("嘴巴", "mouth"));
             int lostColors = opt.ColorParts & ~eff.ColorParts;
             if ((lostColors & ClipOptions.ColorPartHead) != 0) names.Add(Loc.T("头部颜色", "head colors"));
@@ -2282,7 +2544,7 @@ namespace UnifiedClipboard
         }
 
         private static void ApplyColors(object cha, object body, object face, UnifiedSnapshot snap,
-            bool includeHead, bool includeBody, ApplyResult result)
+            bool includeHead, bool includeBody, bool includeMakeup, ApplyResult result)
         {
             // Colour-group sub-filter (ported from Body Data Clipboard Pro's per-category toggles).
             // All three buckets are on by default, so a plain apply behaves exactly as before;
@@ -2337,17 +2599,30 @@ namespace UnifiedClipboard
 
             if (includeHead && ApplyScope.FaceColors)
             {
+                // 妆容 owns the ホクロ layer now (2026-12-27): moleColor / moleId / moleLayout are
+                // NOT part of 头部颜色 any more, so a "head colours" apply no longer moves the mole
+                // (user: 化妆类的颜色要和身体其他的颜色区分开).  They are written by the makeup
+                // block below.
                 foreach (KeyValuePair<string, float[]> kv in snap.FaceColors)
+                {
+                    if (kv.Key == MoleColorField) continue;
                     if (!WriteColor(face, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
+                }
                 // Face texture ids / positions / flags — see the capture comment.
                 foreach (KeyValuePair<string, int> kv in snap.FaceInts)
+                {
+                    if (kv.Key == MoleIdField) continue;
                     if (!Set(face, kv.Key, ChaListIds.Resolve(cha, snap, "face", kv.Key, kv.Value))) result.Skipped++; else result.Written++;
+                }
                 foreach (KeyValuePair<string, float> kv in snap.FaceFloats)
                     if (!Set(face, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
                 foreach (KeyValuePair<string, bool> kv in snap.FaceBools)
                     if (!Set(face, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
                 foreach (KeyValuePair<string, float[]> kv in snap.FaceLayout)
+                {
+                    if (kv.Key == FaceLayoutField) continue;   // moleLayout → 妆容
                     if (!WriteVector4(face, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
+                }
                 // isPupilSameSetting (2026-10-30) — plain bool on ChaFileFace.
                 foreach (KeyValuePair<string, bool> kv in snap.FaceFlags)
                     if (!Set(face, kv.Key, kv.Value)) result.Skipped++; else result.Written++;
@@ -2357,6 +2632,103 @@ namespace UnifiedClipboard
                 result.Skipped += snap.FaceColors.Count + snap.FaceInts.Count
                     + snap.FaceFloats.Count + snap.FaceBools.Count + snap.FaceLayout.Count
                     + snap.FaceFlags.Count;
+            }
+
+            // ---- 妆容: ホクロ + 化粧 (ChaFileFace.baseMakeup) ----
+            // Own gate (not 头部颜色): the mole and the makeup layers travel with 妆容 only.
+            if (includeMakeup)
+            {
+                ApplyMole(cha, face, snap, result);
+                ApplyMakeup(cha, face, snap, result);
+            }
+            else
+            {
+                // Not asked for: count what the snapshot carries for this group so the summary
+                // says "skipped N" instead of silently dropping it.  The mole half lives in the
+                // face dictionaries, so it is counted here only when a face group was ticked
+                // (otherwise the 头部颜色 branch above already counted those keys).
+                int moleCount = (snap.FaceInts.ContainsKey(MoleIdField) ? 1 : 0)
+                    + (snap.FaceColors.ContainsKey(MoleColorField) ? 1 : 0)
+                    + (snap.FaceLayout.ContainsKey(FaceLayoutField) ? 1 : 0);
+                int makeupCount = snap.MakeupInts.Count + snap.MakeupColors.Count
+                    + snap.MakeupIntArrays.Count + snap.MakeupColorArrays.Count + snap.MakeupLayouts.Count;
+                if (includeHead) result.Skipped += makeupCount;
+                else result.Skipped += moleCount + makeupCount;
+            }
+        }
+
+        /// <summary>Write the ホクロ layer (moleId / moleColor / moleLayout) onto ChaFileFace.</summary>
+        private static void ApplyMole(object cha, object face, UnifiedSnapshot snap, ApplyResult result)
+        {
+            int moleId;
+            if (snap.FaceInts.TryGetValue(MoleIdField, out moleId))
+            {
+                if (!Set(face, MoleIdField, ChaListIds.Resolve(cha, snap, "face", MoleIdField, moleId))) result.Skipped++;
+                else result.Written++;
+            }
+            float[] moleColor;
+            if (snap.FaceColors.TryGetValue(MoleColorField, out moleColor))
+            {
+                if (!WriteColor(face, MoleColorField, moleColor)) result.Skipped++;
+                else result.Written++;
+            }
+            float[] moleLayout;
+            if (snap.FaceLayout.TryGetValue(FaceLayoutField, out moleLayout))
+            {
+                if (!WriteVector4(face, FaceLayoutField, moleLayout)) result.Skipped++;
+                else result.Written++;
+            }
+        }
+
+        /// <summary>
+        /// Write ChaFileFace.baseMakeup (ChaFileMakeup): eyeshadow / cheek / lip ids + colours and
+        /// the two face-paint layers (id, colour, Vector4 layout).
+        ///
+        /// Legacy snapshots hold none of this — the dictionaries are empty and the loop does
+        /// nothing, so an old snapshot still restores exactly what it always did.
+        /// </summary>
+        private static void ApplyMakeup(object cha, object face, UnifiedSnapshot snap, ApplyResult result)
+        {
+            if (snap.MakeupInts.Count == 0 && snap.MakeupColors.Count == 0
+                && snap.MakeupIntArrays.Count == 0 && snap.MakeupColorArrays.Count == 0
+                && snap.MakeupLayouts.Count == 0) return;
+
+            object makeup = Get(face, "baseMakeup");
+            if (object.ReferenceEquals(makeup, null))
+            {
+                result.Skipped += snap.MakeupInts.Count + snap.MakeupColors.Count + snap.MakeupIntArrays.Count
+                    + snap.MakeupColorArrays.Count + snap.MakeupLayouts.Count;
+                return;
+            }
+
+            foreach (KeyValuePair<string, int> kv in snap.MakeupInts)
+            {
+                if (!Set(makeup, kv.Key, ChaListIds.Resolve(cha, snap, "makeup", kv.Key, kv.Value))) result.Skipped++;
+                else result.Written++;
+            }
+            foreach (KeyValuePair<string, float[]> kv in snap.MakeupColors)
+            {
+                if (!WriteColor(makeup, kv.Key, kv.Value)) result.Skipped++;
+                else result.Written++;
+            }
+            foreach (KeyValuePair<string, int[]> kv in snap.MakeupIntArrays)
+            {
+                int[] target = Get(makeup, kv.Key) as int[];
+                if (ReferenceEquals(target, null)) { result.Skipped++; continue; }
+                int n = Math.Min(target.Length, kv.Value.Length);
+                for (int i = 0; i < n; i++)
+                    target[i] = ChaListIds.Resolve(cha, snap, "makeup", kv.Key + i, kv.Value[i]);
+                result.Written++;
+            }
+            foreach (KeyValuePair<string, float[][]> kv in snap.MakeupColorArrays)
+            {
+                if (!WriteColorArray(makeup, kv.Key, kv.Value)) result.Skipped++;
+                else result.Written++;
+            }
+            foreach (KeyValuePair<string, float[][]> kv in snap.MakeupLayouts)
+            {
+                if (!WriteVector4Array(makeup, kv.Key, kv.Value)) result.Skipped++;
+                else result.Written++;
             }
         }
 
@@ -2913,6 +3285,11 @@ namespace UnifiedClipboard
 
                 Call(cha, "UpdateShapeFace", new object[0]);
                 Call(cha, "UpdateShapeBody", new object[0]);
+
+                // UncensorSelector body (2026-12-29): the reload re-reads BodyGUID from the temp
+                // card. If the card save did not carry our value, re-assert it here (no-op in the
+                // normal case — the value matches and OnReload already rebuilt the body).
+                UncensorBodySupport.EnsureAfterReload(cha);
 
                 if (MakerAPI.InsideAndLoaded)
                 {
@@ -3558,7 +3935,8 @@ namespace UnifiedClipboard
                 foreach (KeyValuePair<string, float[]> kv in snap.FaceColors)
                 {
                     float[] cur = ReadColor(face, kv.Key);
-                    AppendColorDiff(rows, "头部颜色", "face." + kv.Key, kv.Value, cur);
+                    // ホクロ moved to 妆容 (2026-12-27): the diff should say which group owns it.
+                    AppendColorDiff(rows, kv.Key == MoleColorField ? "妆容" : "头部颜色", "face." + kv.Key, kv.Value, cur);
                 }
                 foreach (KeyValuePair<string, int> kv in snap.Ints)
                 {
@@ -3605,7 +3983,7 @@ namespace UnifiedClipboard
                 {
                     int cur = ToInt(Get(face, kv.Key));
                     if (cur != kv.Value)
-                        rows.Add(new DiffRow { Group = "头部颜色", Field = "face." + kv.Key,
+                        rows.Add(new DiffRow { Group = kv.Key == MoleIdField ? "妆容" : "头部颜色", Field = "face." + kv.Key,
                             Expected = kv.Value.ToString(), Actual = cur.ToString(), Delta = cur - kv.Value });
                 }
                 foreach (KeyValuePair<string, float> kv in snap.FaceFloats)
@@ -3635,12 +4013,85 @@ namespace UnifiedClipboard
                 foreach (KeyValuePair<string, float[]> kv in snap.FaceLayout)
                 {
                     float[] cur = ReadVector4(face, kv.Key);
+                    string grp = kv.Key == FaceLayoutField ? "妆容" : "头部颜色";
                     for (int k = 0; k < kv.Value.Length; k++)
                     {
                         float c = (ReferenceEquals(cur, null) || k >= cur.Length) ? 0f : cur[k];
                         if (Math.Abs(c - kv.Value[k]) > EPS)
-                            rows.Add(new DiffRow { Group = "头部颜色", Field = "face." + kv.Key + "." + "xyzw"[k],
+                            rows.Add(new DiffRow { Group = grp, Field = "face." + kv.Key + "." + "xyzw"[k],
                                 Expected = kv.Value[k].ToString("F4"), Actual = c.ToString("F4"), Delta = c - kv.Value[k] });
+                    }
+                }
+
+                // ---- 妆容 (baseMakeup = ChaFileMakeup, 2026-12-27) ----
+                if (snap.MakeupInts.Count + snap.MakeupColors.Count + snap.MakeupIntArrays.Count
+                    + snap.MakeupColorArrays.Count + snap.MakeupLayouts.Count > 0)
+                {
+                    object makeup = Get(face, "baseMakeup");
+                    if (object.ReferenceEquals(makeup, null))
+                    {
+                        rows.Add(new DiffRow { Group = "妆容", Field = "face.baseMakeup", Expected = "有", Actual = "无", Delta = 0f });
+                    }
+                    else
+                    {
+                        foreach (KeyValuePair<string, int> kv in snap.MakeupInts)
+                        {
+                            int cur = ToInt(Get(makeup, kv.Key));
+                            if (cur != kv.Value)
+                                rows.Add(new DiffRow { Group = "妆容", Field = "makeup." + kv.Key,
+                                    Expected = kv.Value.ToString(), Actual = cur.ToString(), Delta = cur - kv.Value });
+                        }
+                        foreach (KeyValuePair<string, float[]> kv in snap.MakeupColors)
+                        {
+                            float[] cur = ReadColor(makeup, kv.Key);
+                            AppendColorDiff(rows, "妆容", "makeup." + kv.Key, kv.Value, cur);
+                        }
+                        foreach (KeyValuePair<string, int[]> kv in snap.MakeupIntArrays)
+                        {
+                            int[] cur = Get(makeup, kv.Key) as int[];
+                            if (ReferenceEquals(cur, null)) continue;
+                            int n = Math.Min(cur.Length, kv.Value.Length);
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (cur[i] == kv.Value[i]) continue;
+                                rows.Add(new DiffRow { Group = "妆容", Field = "makeup." + kv.Key + "[" + i + "]",
+                                    Expected = kv.Value[i].ToString(), Actual = cur[i].ToString(), Delta = cur[i] - kv.Value[i] });
+                            }
+                        }
+                        foreach (KeyValuePair<string, float[][]> kv in snap.MakeupColorArrays)
+                        {
+                            float[][] cur = ReadColorArray(makeup, kv.Key);
+                            if (ReferenceEquals(cur, null)) continue;
+                            int n = Math.Min(cur.Length, kv.Value.Length);
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (ReferenceEquals(kv.Value[i], null) || ReferenceEquals(cur[i], null)) continue;
+                                for (int k = 0; k < Math.Min(kv.Value[i].Length, cur[i].Length); k++)
+                                {
+                                    float d = cur[i][k] - kv.Value[i][k];
+                                    if (Math.Abs(d) <= EPS) continue;
+                                    rows.Add(new DiffRow { Group = "妆容", Field = "makeup." + kv.Key + "[" + i + "]." + "rgba"[k],
+                                        Expected = kv.Value[i][k].ToString("F4"), Actual = cur[i][k].ToString("F4"), Delta = d });
+                                }
+                            }
+                        }
+                        foreach (KeyValuePair<string, float[][]> kv in snap.MakeupLayouts)
+                        {
+                            float[][] cur = ReadVector4Array(makeup, kv.Key);
+                            if (ReferenceEquals(cur, null)) continue;
+                            int n = Math.Min(cur.Length, kv.Value.Length);
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (ReferenceEquals(kv.Value[i], null) || ReferenceEquals(cur[i], null)) continue;
+                                for (int k = 0; k < Math.Min(kv.Value[i].Length, cur[i].Length); k++)
+                                {
+                                    float d = cur[i][k] - kv.Value[i][k];
+                                    if (Math.Abs(d) <= EPS) continue;
+                                    rows.Add(new DiffRow { Group = "妆容", Field = "makeup." + kv.Key + "[" + i + "]." + "xyzw"[k],
+                                        Expected = kv.Value[i][k].ToString("F4"), Actual = cur[i][k].ToString("F4"), Delta = d });
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -4017,7 +4468,7 @@ namespace UnifiedClipboard
         }
 
         /// <summary>Options with only the named groups enabled. Recognised: head, mouth, body,
-        /// bust, colors, material. Empty/null means all of them (the old plugins' default).</summary>
+        /// bust, colors, makeup, material. Empty/null means all of them (the old plugins' default).</summary>
         public static ClipOptions OptionsFor(List<string> groups)
         {
             if (object.ReferenceEquals(groups, null) || groups.Count == 0) return new ClipOptions();
@@ -4062,6 +4513,7 @@ namespace UnifiedClipboard
                 Body = parts != 0,
                 BodySplit = ClipOptions.LegacyBodySplit(parts),
                 Bust = groups.Contains("bust"),
+                Makeup = groups.Contains("makeup"),
                 ColorParts = colors,
                 Colors = colors != 0,
                 MaterialParts = materials,
@@ -4086,7 +4538,7 @@ namespace UnifiedClipboard
             return new ClipOptions
             {
                 Head = true, Mouth = false, Body = true, BodyParts = ClipOptions.BodyPartAll,
-                BodySplit = 0, Bust = true, Colors = true, ColorParts = ClipOptions.ColorPartAll,
+                BodySplit = 0, Bust = true, Makeup = true, Colors = true, ColorParts = ClipOptions.ColorPartAll,
                 Material = false, MaterialParts = 0,
                 DataTypes = ClipOptions.DataTypeSliders
             };
@@ -4101,7 +4553,7 @@ namespace UnifiedClipboard
             return new ClipOptions
             {
                 Head = true, Mouth = true, Body = true, BodyParts = ClipOptions.BodyPartAll,
-                BodySplit = 0, Bust = true, Colors = false, ColorParts = 0,
+                BodySplit = 0, Bust = true, Makeup = false, Colors = false, ColorParts = 0,
                 Material = false, MaterialParts = 0,
                 DataTypes = ClipOptions.DataTypeBones
             };

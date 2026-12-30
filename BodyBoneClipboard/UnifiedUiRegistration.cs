@@ -37,12 +37,37 @@ namespace UnifiedClipboard
         /// <summary>Embedded toolbar icon. Named so it is not a suffix of any sibling plugin's icon.</summary>
         private const string IconResource = "bbclip_icon.png";
 
+        /// <summary>Maker 侧边栏开关 / Studio 左侧工具栏开关。两者都继承 BaseEditableGuiEntry&lt;bool&gt;，
+        /// 有公开的 Value（可写）—— 窗口被 X 关掉时用它把图标状态同步回「未按下」。
+        /// 开关只在本模式存在，另一个保持 null（SyncToggles 各自判空）。</summary>
+        private static BaseEditableGuiEntry<bool> _makerToggle;
+        private static BaseEditableGuiEntry<bool> _studioToggle;
+
+        /// <summary>窗口 enabled 变化 → 写回两个图标（值相同就不写，避免和 toggle 的回调互相触发）。
+        /// 挂在 UnifiedClipboardUI.EnabledChanged 上，所以 X 关窗口、F7 热键、点图标三条路都会同步。</summary>
+        private static void SyncToggles(bool windowEnabled)
+        {
+            try
+            {
+                if (!object.ReferenceEquals(_makerToggle, null) && _makerToggle.Value != windowEnabled)
+                    _makerToggle.Value = windowEnabled;
+                if (!object.ReferenceEquals(_studioToggle, null) && _studioToggle.Value != windowEnabled)
+                    _studioToggle.Value = windowEnabled;
+            }
+            catch (Exception ex)
+            {
+                // toggle 已随场景销毁（离开 Studio）时写它会抛 ObjectDisposedException —— 不能让它进 IMGUI 循环
+                UnifiedClipboardPlugin.LogWarning("[Unified] toggle sync failed: " + ex.Message);
+            }
+        }
+
         internal static void Init(BaseUnityPlugin plugin)
         {
             // (1) create the window instance
             try
             {
                 plugin.gameObject.AddComponent<UnifiedClipboardUI>();
+                UnifiedClipboardUI.EnabledChanged = SyncToggles;
                 UnifiedClipboardPlugin.LogInfo("[Unified] window component created");
             }
             catch (Exception ex)
@@ -60,6 +85,7 @@ namespace UnifiedClipboard
                     SidebarToggle toggle = e.AddSidebarControl(new SidebarToggle(EntryLabel, false, plugin));
                     if (!object.ReferenceEquals(toggle, null))
                     {
+                        _makerToggle = toggle;
                         toggle.ValueChanged.Subscribe(delegate(bool value)
                         {
                             UnifiedClipboardUI ui = UnifiedClipboardUI.Instance;
@@ -81,11 +107,13 @@ namespace UnifiedClipboard
                 {
                     try
                     {
-                        CustomToolbarButtons.AddLeftToolbarToggle(LoadToolbarIcon(), false, delegate(bool value)
+                        // 返回值是 KKAPI 的 ToolbarToggle（Value 可写）—— 存下来，X 关窗口时才能把图标弹起
+                        ToolbarToggle toggle = CustomToolbarButtons.AddLeftToolbarToggle(LoadToolbarIcon(), false, delegate(bool value)
                         {
                             UnifiedClipboardUI ui = UnifiedClipboardUI.Instance;
                             if (!object.ReferenceEquals(ui, null)) ui.enabled = value;
                         });
+                        _studioToggle = toggle;
                         UnifiedClipboardPlugin.LogInfo("[Unified] Studio toolbar entry registered");
                     }
                     catch (Exception ex)

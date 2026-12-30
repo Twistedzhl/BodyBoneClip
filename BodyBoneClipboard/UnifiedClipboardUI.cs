@@ -30,6 +30,8 @@ namespace UnifiedClipboard
         private Vector2 _scroll;
         private string _feedback = "";
         private int _pendingDelete = -1;
+        /// <summary>2026-12-29: 「覆盖保存」也走两步确认（它会盖掉一条已有快照，不可撤销）。</summary>
+        private int _pendingOverwrite = -1;
         private bool _pendingClearAll;
 
         /// <summary>Name typed into the capture box. Empty = use the automatic
@@ -185,8 +187,11 @@ namespace UnifiedClipboard
             GUI.contentColor = old;
         }
 
-        /// <summary>Local mirror of the group selection, kept in sync with the engine options.</summary>
-        internal static readonly ClipOptions Options = new ClipOptions
+        /// <summary>Local mirror of the group selection, kept in sync with the engine options.
+        /// NOT readonly on purpose: Mono folds static readonly references at JIT time, so a
+        /// reference written through reflection (the MCP test tools do) would be invisible to
+        /// this class and the two sides would silently disagree.</summary>
+        internal static ClipOptions Options = new ClipOptions
         {
             BodyParts = ClipOptions.BodyPartAll,
             ColorParts = ClipOptions.ColorPartAll,
@@ -200,16 +205,62 @@ namespace UnifiedClipboard
         private Vector2 _ruleScroll;
         private string _ruleText;
 
+        // ---- 2026-12-29: 着色器映射（类 MEBS 的「更换着色器」）----
+        // 两侧都是 ME 自己的 shader 下拉（同一个列表 + 筛选框），一行 = 一条 from → to。
+        private sealed class ShaderMapRow
+        {
+            internal string From = "";
+            internal string To = "";
+        }
+
+        private bool _showShaderMap;
+        private readonly List<ShaderMapRow> _shaderMapRows = new List<ShaderMapRow>();
+        private string _shaderRowsSyncedText;
+        private int _shaderPickRow = -1;
+        private bool _shaderPickTo;
+        private string _shaderPickFilter = "";
+        private Vector2 _shaderPickScroll;
+        private List<string> _shaderNames;
+        private List<string> _shaderFiltered;
+        private string _shaderFilterKey;
+
+        // ---- 2026-12-29: UncensorSelector 身体（勾选框 + 下拉列表）----
+        private bool _uncensorListOpen;
+        private Vector2 _uncensorScroll;
+        private List<UncensorBodySupport.Entry> _uncensorBodies;
+
+        /// <summary>窗口 enabled 变化时通知注册层（true=打开 / false=关闭）。注册层用它把 Maker 侧边栏 /
+        /// Studio 左侧工具栏的图标同步过来：用窗口右上角 X 关掉时（ImguiWindow 里只是 enabled=false）
+        /// 图标必须跟着弹起，否则「图标亮着但窗口没了，要点两下才能再开」。
+        /// 与 KK_PerspectiveX 的 SetPanelVisible 同一套做法（写 toggle.Value，值相同就不写，避免回调互触发）。</summary>
+        internal static Action<bool> EnabledChanged;
+
+        protected override void OnEnable()
+        {
+            base.OnEnable();
+            Action<bool> cb = EnabledChanged;
+            if (!object.ReferenceEquals(cb, null)) cb(true);
+        }
+
+        private void OnDisable()
+        {
+            Action<bool> cb = EnabledChanged;
+            if (!object.ReferenceEquals(cb, null)) cb(false);
+        }
+
         public override string Title { get { return "BB Clip v" + UnifiedClipboardPlugin.Version; } }
 
         protected override Rect GetDefaultWindowRect(Rect screenRect)
         {
-            // 520 wide, not 440: each snapshot row now carries 应用 / 改名 / 删除 three buttons
-            // plus a 96 px payload summary. At 440 the 删除 button was pushed outside the window
-            // (measured on the live UI, 2026-10-25) — the row needs ~470 px of content width.
-            // 2026-11-14: 660 tall (+40) for the 数据类型 row and the three section captions; the
-            // panel still fits a 1080p screen and the user's dragged position is remembered.
-            return new Rect(screenRect.width - 540, 100, 520, 660);
+            // 520 wide, not 440: each snapshot row now carries 应用 / 改名 / 覆盖 / 删除 four
+            // buttons plus a payload summary. At 440 the 删除 button was pushed outside the
+            // window (measured on the live UI, 2026-10-25) — the row needs ~470 px of content width.
+            // 2026-12-30: 拉长 —— 材质映射几行 + 应用/覆盖按钮 + UncensorSelector 行之后内容更长了，
+            // 高 660 → 900，宽 520 → 560（映射行多一个 ↔ 按钮）；按屏幕高度夹一下，小屏也不会顶出屏幕。
+            float width = 560f;
+            float height = Mathf.Min(900f, screenRect.height - 80f);
+            if (height < 480f) height = 480f;
+            return new Rect(screenRect.width - width - 20f, 60f, width, height);
         }
 
         protected override void DrawContents()
@@ -368,7 +419,12 @@ namespace UnifiedClipboard
                     Loc.T(" 头部颜色", " Head colors"), noOpt);
                 bool newBodyColor = GUILayout.Toggle((colors & ClipOptions.ColorPartBody) != 0,
                     Loc.T(" 身体颜色", " Body colors"), noOpt);
+                // 妆容 (2026-12-27): ホクロ + 化粧, with its own colours — 头部颜色/身体颜色 no
+                // longer touch them.  On its own row so the "makeup is separate" rule is visible.
+                bool newMakeup = GUILayout.Toggle(Options.Makeup, Loc.T(" 妆容（含ホクロ+化妆，颜色独立）",
+                    " Makeup (mole + 化粧, own colors)"), noOpt);
                 GUILayout.EndHorizontal();
+                Options.Makeup = newMakeup;
 
                 if (newHeadColor != ((colors & ClipOptions.ColorPartHead) != 0)
                     || newBodyColor != ((colors & ClipOptions.ColorPartBody) != 0))
@@ -457,6 +513,87 @@ namespace UnifiedClipboard
 
                 // 「只套参数」名单已退役（2026-11-14）：它的默认行为（瞳孔贴图不搬）被上面的
                 // 眼部mainovertex 覆盖且更强（含眼白）。配置键仍会被读取，见 MaterialSupport。
+
+                // ---- 着色器映射（2026-12-29，类 MEBS「更换着色器」）----
+                // 应用材质时把快照里记的 shader 换成映射目标（例如把全部 Shader Forge/main_hair
+                // 换成 xukmi/HairStandard）。两侧都是 ME 自己的 shader 下拉（同一个列表 + 筛选框），
+                // 一行 = 一条 from → to；改完立即写回 cfg 的 General/ShaderMap。
+                GUILayout.BeginHorizontal(noOpt);
+                _showShaderMap = GUILayout.Toggle(_showShaderMap,
+                    Loc.T(" 着色器映射（展开：from → to 都用 ME 的 shader 下拉）",
+                          " Shader map (expand: both sides are ME's shader dropdown)"), noOpt);
+                GUI.contentColor = new Color(0.7f, 0.7f, 0.7f);
+                GUILayout.Label(MaterialSupport.ShaderMapCount == 0
+                    ? Loc.T("当前: 不映射", "now: no mapping")
+                    : Loc.F("当前: {0} 条映射生效", "now: {0} mapping(s) active", MaterialSupport.ShaderMapCount),
+                    noOpt);
+                GUI.contentColor = Color.white;
+                GUILayout.EndHorizontal();
+                if (_showShaderMap)
+                {
+                    string cfgText = ReferenceEquals(UnifiedClipboardPlugin.ShaderMapConfig, null)
+                        ? "" : (UnifiedClipboardPlugin.ShaderMapConfig.Value ?? "");
+                    // 外部改过 cfg（手改 / bbclip_prefs）就重读；否则保留用户正在编辑的行。
+                    if (_shaderRowsSyncedText == null || cfgText != _shaderRowsSyncedText)
+                        ReloadShaderRowsFromConfig();
+
+                    bool removedRow = false;
+                    for (int i = 0; i < _shaderMapRows.Count; i++)
+                    {
+                        ShaderMapRow row = _shaderMapRows[i];
+                        GUILayout.BeginHorizontal(noOpt);
+                        string fromLabel = row.From.Length == 0 ? Loc.T("(选源 shader)", "(pick shader)") : row.From;
+                        if (GUILayout.Button(fromLabel, GUILayout.Width(186)))
+                        {
+                            _shaderPickRow = i; _shaderPickTo = false;
+                            _shaderPickFilter = ""; _shaderFilterKey = null;
+                        }
+                        GUILayout.Label("→", GUILayout.Width(14));
+                        string toLabel = row.To.Length == 0 ? Loc.T("(选目标 shader)", "(pick target)") : row.To;
+                        if (GUILayout.Button(toLabel, GUILayout.Width(186)))
+                        {
+                            _shaderPickRow = i; _shaderPickTo = true;
+                            _shaderPickFilter = ""; _shaderFilterKey = null;
+                        }
+                        // 2026-12-30: 一键换位 —— 把选好的源/目标对调（快捷按钮）。
+                        if (GUILayout.Button(new GUIContent("↔", Loc.T("交换这一行的源/目标", "swap this row's from / to")),
+                                GUILayout.Width(26)))
+                            SwapShaderRow(i);
+                        if (GUILayout.Button("×", GUILayout.Width(22)))
+                        {
+                            _shaderMapRows.RemoveAt(i);
+                            if (_shaderPickRow == i) _shaderPickRow = -1;
+                            removedRow = true;
+                        }
+                        GUILayout.EndHorizontal();
+                        if (removedRow) break;   // 行表变了，本帧不再往下画
+                    }
+                    if (removedRow) CommitShaderRows();
+
+                    GUILayout.BeginHorizontal(noOpt);
+                    if (GUILayout.Button(Loc.T("+ 添加映射", "+ Add pair"), GUILayout.Width(90)))
+                    {
+                        _shaderMapRows.Add(new ShaderMapRow());
+                        _shaderPickRow = _shaderMapRows.Count - 1;
+                        _shaderPickTo = false;
+                        _shaderPickFilter = ""; _shaderFilterKey = null;
+                    }
+                    if (GUILayout.Button(Loc.T("清空映射", "Clear map"), GUILayout.Width(70)))
+                    {
+                        _shaderMapRows.Clear();
+                        _shaderMapRows.Add(new ShaderMapRow());
+                        _shaderPickRow = -1;
+                        CommitShaderRows();
+                    }
+                    // 2026-12-29: 单独应用 —— 只把当前角色的 shader 按映射换掉，不套快照、不碰
+                    // 贴图/参数/滑块/骨骼。改的是 ME 的持久编辑，所以重读也还在。
+                    if (GUILayout.Button(Loc.T("应用映射(只改 shader)", "Apply map (shaders only)"), GUILayout.Width(148)))
+                        DoApplyShaderMap(target, targetName);
+                    GUILayout.EndHorizontal();
+
+                    if (_shaderPickRow >= 0 && _shaderPickRow < _shaderMapRows.Count)
+                        DrawShaderPicker();
+                }
             }
             finally
             {
@@ -480,6 +617,52 @@ namespace UnifiedClipboard
             }
             if (GUILayout.Button(Loc.T("重读人物", "Reload"), GUILayout.Width(76))) DoReloadCharacter(target);
             GUILayout.EndHorizontal();
+
+            // ---- UncensorSelector 身体（2026-12-29）----
+            // 勾选框在前（决定「应用数据时是否替换」），后面是当前选中的身体按钮，点开是全部可选身体。
+            // 只有装了 UncensorSelector 才显示这一行。
+            if (UncensorBodySupport.Available)
+            {
+                GUILayout.BeginHorizontal(noOpt);
+                bool replaceUncensor = GUILayout.Toggle(UnifiedClipboardPlugin.ReplaceUncensorBody,
+                    Loc.T(" 应用时替换 UncensorSelector 身体", " replace UncensorSelector body"), noOpt);
+                if (replaceUncensor != UnifiedClipboardPlugin.ReplaceUncensorBody)
+                {
+                    UnifiedClipboardPlugin.ReplaceUncensorBody = replaceUncensor;
+                    if (!ReferenceEquals(UnifiedClipboardPlugin.ReplaceUncensorBodyConfig, null))
+                        UnifiedClipboardPlugin.ReplaceUncensorBodyConfig.Value = replaceUncensor;
+                }
+                string chosenBody = UnifiedClipboardPlugin.UncensorBodyGuid ?? "";
+                string chosenName = chosenBody.Length == 0
+                    ? Loc.T("（未选择）", "(none)") : UncensorBodySupport.DisplayNameOf(chosenBody);
+                if (GUILayout.Button(Loc.T("身体: ", "Body: ") + chosenName + " ▾", GUILayout.Width(190)))
+                    _uncensorListOpen = !_uncensorListOpen;
+                GUILayout.EndHorizontal();
+                if (_uncensorListOpen)
+                {
+                    if (ReferenceEquals(_uncensorBodies, null) || _uncensorBodies.Count == 0)
+                        _uncensorBodies = UncensorBodySupport.List();
+                    _uncensorScroll = GUILayout.BeginScrollView(_uncensorScroll, GUI.skin.box,
+                        GUILayout.Height(120), GUILayout.ExpandWidth(true));
+                    for (int i = 0; i < _uncensorBodies.Count; i++)
+                    {
+                        UncensorBodySupport.Entry e = _uncensorBodies[i];
+                        string label = e.DisplayName + Loc.T(e.Sex == 0 ? "（男）" : "（女）",
+                            e.Sex == 0 ? " (male)" : " (female)");
+                        if (string.Equals(e.Guid, chosenBody, StringComparison.Ordinal)) label = "● " + label;
+                        if (GUILayout.Button(label))
+                        {
+                            UnifiedClipboardPlugin.UncensorBodyGuid = e.Guid;
+                            if (!ReferenceEquals(UnifiedClipboardPlugin.UncensorBodyGuidConfig, null))
+                                UnifiedClipboardPlugin.UncensorBodyGuidConfig.Value = e.Guid;
+                            _uncensorListOpen = false;
+                            _feedback = Loc.F("应用时将替换 UncensorSelector 身体: {0}",
+                                "UncensorSelector body on apply: {0}", e.DisplayName);
+                        }
+                    }
+                    GUILayout.EndScrollView();
+                }
+            }
 
             // ---- live scalars: 身高 / 头部大小 ----
             // These two are single global numbers (body sliders 0 and 1), so they get a slider
@@ -569,6 +752,7 @@ namespace UnifiedClipboard
             _scroll = GUILayout.BeginScrollView(_scroll, GUI.skin.box, noOpt);
             int deleteIndex = -1;
             int renameIndex = -1;
+            int overwriteIndex = -1;
             string renameLabel = null;
             for (int i = 0; i < UnifiedStore.Snapshots.Count; i++)
             {
@@ -599,30 +783,65 @@ namespace UnifiedClipboard
                     if (pickedNow) { _exportPicked.Add(rowKey); if (_exportAllPicked) _exportAllPicked = false; }
                     else { _exportPicked.Remove(rowKey); _exportAllPicked = false; }
                 }
-                GUILayout.Label(string.Format("{0}. {1}", i + 1, snap.Label ?? "?"), GUILayout.Width(232));
+                GUILayout.Label(string.Format("{0}. {1}", i + 1, snap.Label ?? "?"), GUILayout.Width(190));
 
                 // Apply is a single click (2026-10-27): the list is the picker, and a second
-                // confirmation on every apply made the common action twice as slow.  Only
-                // 删除 still asks, because it cannot be undone.
-                // 宽度按英文串量：Apply / Rename / Confirm? / Delete —— 520 px 窗口里中文更短，
-                // 按英文取宽才能两种语言都不挤压标题（2026-12-13）。
-                if (GUILayout.Button(Loc.T("应用", "Apply"), GUILayout.Width(56))) { DoApply(snap, target, targetName); _pendingDelete = -1; }
-                if (GUILayout.Button(Loc.T("改名", "Rename"), GUILayout.Width(66)))
+                // confirmation on every apply made the common action twice as slow.  删除 and
+                // 覆盖 ask first, because neither can be undone (2026-12-29: 覆盖 added).
+                // 宽度按英文串量：Apply / Rename / Confirm? / Delete / Update —— 520 px 窗口里中文
+                // 更短，按英文取宽才能两种语言都不挤压标题（2026-12-13）。
+                if (GUILayout.Button(Loc.T("应用", "Apply"), GUILayout.Width(54)))
+                {
+                    DoApply(snap, target, targetName);
+                    _pendingDelete = -1;
+                    _pendingOverwrite = -1;
+                }
+                if (GUILayout.Button(Loc.T("改名", "Rename"), GUILayout.Width(60)))
                 {
                     // Start editing this row with the current label pre-filled, so a small fix
                     // does not mean retyping the whole name.
                     _renameIndex = i;
                     _renameText = snap.Label ?? "";
                     _pendingDelete = -1;
+                    _pendingOverwrite = -1;
                     _feedback = "";
                 }
-                if (_pendingDelete == i)
+                if (_pendingOverwrite == i)
                 {
-                    if (GUILayout.Button(Loc.T("确认删?", "Confirm?"), GUILayout.Width(74))) { deleteIndex = i; _pendingDelete = -1; }
+                    if (GUILayout.Button(Loc.T("确认覆盖?", "Confirm?"), GUILayout.Width(70)))
+                    {
+                        overwriteIndex = i;
+                        _pendingOverwrite = -1;
+                        _pendingDelete = -1;
+                    }
                 }
                 else
                 {
-                    if (GUILayout.Button(Loc.T("删除", "Delete"), GUILayout.Width(66))) { _pendingDelete = i; _feedback = Loc.T("再点一次确认删除", "click again to confirm deleting"); }
+                    if (GUILayout.Button(Loc.T("覆盖", "Update"), GUILayout.Width(60)))
+                    {
+                        _pendingOverwrite = i;
+                        _pendingDelete = -1;
+                        _feedback = Loc.T("再点一次确认覆盖保存：用当前角色状态替换这条快照（保持名字与位置）",
+                                          "click again to confirm: overwrite this snapshot with the current character (keeps its name and slot)");
+                    }
+                }
+                if (_pendingDelete == i)
+                {
+                    if (GUILayout.Button(Loc.T("确认删?", "Confirm?"), GUILayout.Width(70)))
+                    {
+                        deleteIndex = i;
+                        _pendingDelete = -1;
+                        _pendingOverwrite = -1;
+                    }
+                }
+                else
+                {
+                    if (GUILayout.Button(Loc.T("删除", "Delete"), GUILayout.Width(60)))
+                    {
+                        _pendingDelete = i;
+                        _pendingOverwrite = -1;
+                        _feedback = Loc.T("再点一次确认删除", "click again to confirm deleting");
+                    }
                 }
                 GUILayout.EndHorizontal();
             }
@@ -657,6 +876,9 @@ namespace UnifiedClipboard
                     + Loc.T("，见日志）—— 数据未改动", ", see log) — nothing was changed");
                 if (_renameIndex == deleteIndex) { _renameIndex = -1; _renameText = ""; }
             }
+
+            if (overwriteIndex >= 0 && overwriteIndex < UnifiedStore.Snapshots.Count)
+                DoOverwrite(overwriteIndex, target, targetName);
 
             GUILayout.Space(4);
             GUILayout.BeginHorizontal(noOpt);
@@ -699,6 +921,7 @@ namespace UnifiedClipboard
             // ClipOptions.Any already returns false when every content group is empty, so
             // 全不选 + 内容区全空 still refuses to apply (see ClipGroups.cs Any).
             Options.Head = Options.Mouth = Options.Bust = value;
+            Options.Makeup = value;
             Options.BodyParts = value ? ClipOptions.BodyPartAll : 0;
             Options.Body = value;
             Options.BodySplit = ClipOptions.LegacyBodySplit(Options.BodyParts);
@@ -706,6 +929,216 @@ namespace UnifiedClipboard
             Options.Colors = value;
             Options.MaterialParts = value ? MaterialGroups.PartAll : 0;
             Options.Material = value;
+        }
+
+        // ---- 着色器映射的一行行编辑（2026-12-29）----
+
+        /// <summary>ME 自己的 shader 下拉列表（<c>XMLShaderProperties</c> 去掉 "default"）。列表为空时
+        /// 每帧重试，ME 还没加载完也能等到它。</summary>
+        private List<string> ShaderNames()
+        {
+            if (ReferenceEquals(_shaderNames, null) || _shaderNames.Count == 0)
+                _shaderNames = MaterialSupport.MaterialEditorShaderNames();
+            return _shaderNames;
+        }
+
+        /// <summary>筛选用「空格分隔的多个词，每个词都要出现」，大小写不敏感（"xukmi hair" 这种）。</summary>
+        private static bool ShaderNameMatches(string name, string filter)
+        {
+            if (string.IsNullOrEmpty(filter)) return true;
+            string lower = name.ToLowerInvariant();
+            string[] tokens = filter.ToLowerInvariant().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < tokens.Length; i++)
+                if (lower.IndexOf(tokens[i], StringComparison.Ordinal) < 0) return false;
+            return true;
+        }
+
+        /// <summary>cfg 的 ShaderMap 文本 → 行表（空表就留一行空行，方便直接点）。</summary>
+        private void ReloadShaderRowsFromConfig()
+        {
+            _shaderMapRows.Clear();
+            string text = ReferenceEquals(UnifiedClipboardPlugin.ShaderMapConfig, null)
+                ? "" : (UnifiedClipboardPlugin.ShaderMapConfig.Value ?? "");
+            _shaderRowsSyncedText = text;
+            string[] lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+                int sep = line.IndexOf("->", StringComparison.Ordinal);
+                int sepLen = 2;
+                if (sep < 0) { sep = line.IndexOf('='); sepLen = 1; }
+                if (sep <= 0 || sep >= line.Length - sepLen) continue;
+                string from = line.Substring(0, sep).Trim();
+                string to = line.Substring(sep + sepLen).Trim();
+                if (from.Length == 0 && to.Length == 0) continue;
+                _shaderMapRows.Add(new ShaderMapRow { From = from, To = to });
+            }
+            if (_shaderMapRows.Count == 0) _shaderMapRows.Add(new ShaderMapRow());
+        }
+
+        /// <summary>行表 → cfg 文本 → MaterialSupport（写后立即回读，半截行不落库）。</summary>
+        private void CommitShaderRows()
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < _shaderMapRows.Count; i++)
+            {
+                ShaderMapRow row = _shaderMapRows[i];
+                if (string.IsNullOrEmpty(row.From) || string.IsNullOrEmpty(row.To)) continue;
+                sb.Append(row.From).Append('=').Append(row.To).Append('\n');
+            }
+            string text = sb.Length == 0 ? "" : sb.ToString().TrimEnd('\n');
+            _shaderRowsSyncedText = text;
+            MaterialSupport.SetShaderMapText(text);
+            if (!ReferenceEquals(UnifiedClipboardPlugin.ShaderMapConfig, null))
+                UnifiedClipboardPlugin.ShaderMapConfig.Value = text;
+            _feedback = Loc.F("着色器映射：{0} 条生效", "shader map: {0} mapping(s) active",
+                MaterialSupport.ShaderMapCount);
+        }
+
+        /// <summary>
+        /// 「↔」一键换位（2026-12-30）：把这一行的源/目标对调（from ⇄ to）并立即落库。
+        /// 只填了一边的半截行照旧不写进 cfg（行本身留在界面上）。
+        /// </summary>
+        internal void SwapShaderRow(int index)
+        {
+            if (index < 0 || index >= _shaderMapRows.Count) return;
+            ShaderMapRow row = _shaderMapRows[index];
+            string t = row.From;
+            row.From = row.To;
+            row.To = t;
+            _shaderPickRow = -1;
+            CommitShaderRows();
+            _feedback = Loc.F("已换位: {0} → {1}（{2} 条映射生效）", "swapped: {0} → {1} ({2} mapping(s) active)",
+                row.From, row.To, MaterialSupport.ShaderMapCount);
+        }
+
+        /// <summary>
+        /// 「覆盖保存」（2026-12-29）：用当前角色的一份完整捕获替换第 index 条快照 —— 名字与行位置
+        /// 不变，内容 / CapturedAt 换成新的。和改名/删除一样做身份回带，索引错位就拒绝。
+        /// </summary>
+        private void DoOverwrite(int index, ChaControl target, string targetName)
+        {
+            if (index < 0 || index >= UnifiedStore.Snapshots.Count) return;
+            if (ReferenceEquals(target, null))
+            {
+                _feedback = Loc.T("没有选中角色，无法覆盖保存", "no character is selected — nothing to overwrite with");
+                return;
+            }
+            UnifiedSnapshot old = UnifiedStore.Snapshots[index];
+            string seenLabel = old.Label ?? "";
+            string oldKey = SnapKey(old);
+            UnifiedSnapshot fresh = null;
+            try { fresh = UnifiedEngine.Capture(target, ClipOptions.AllContent()); }
+            catch (Exception ex) { _feedback = Loc.T("覆盖保存失败: ", "overwrite failed: ") + ex.Message; return; }
+            if (ReferenceEquals(fresh, null)) return;
+
+            if (UnifiedStore.OverwriteAtAndSave(index, fresh, seenLabel))
+            {
+                // 导出勾选认的是 (Label + CapturedAt)：key 换了要跟着换，否则勾会丢
+                if (_exportPicked.Remove(oldKey)) _exportPicked.Add(SnapKey(fresh));
+                _feedback = Loc.F("已覆盖保存: {0}（{1}）", "overwritten: {0} ({1})", fresh.Label, targetName);
+            }
+            else
+            {
+                _feedback = Loc.T("覆盖保存失败/被拒绝（", "overwrite failed / rejected (") + UnifiedStore.StatusLine()
+                    + Loc.T("，见日志）—— 快照未改动", ", see log) — the snapshot was not changed");
+            }
+        }
+
+        /// <summary>「应用映射(只改 shader)」：不套快照，只把当前角色的 shader 按映射换掉。</summary>
+        private void DoApplyShaderMap(ChaControl target, string targetName)
+        {
+            if (ReferenceEquals(target, null)) { _feedback = Loc.T("没有选中角色", "no character is selected"); return; }
+            try
+            {
+                List<string> notes;
+                int changed = MaterialSupport.ApplyShaderMapOnly(target, out notes);
+                string extra = notes.Count == 0 ? "" : (Loc.IsEn ? " (" : "（")
+                    + string.Join(Loc.IsEn ? "; " : "；", notes.ToArray()) + (Loc.IsEn ? ")" : "）");
+                _feedback = Loc.F("已按映射改着色器: {0} 个材质{1}", "shader map applied: {0} material(s){1}",
+                    changed, extra);
+                UnifiedClipboardPlugin.LogInfo("[Unified] 只改 shader: " + targetName + " → " + changed
+                    + " 个材质" + extra);
+            }
+            catch (Exception ex)
+            {
+                _feedback = Loc.T("着色器映射应用失败: ", "shader map apply failed: ") + ex.Message;
+            }
+        }
+
+        /// <summary>把名字填进当前打开的那一行（点列表里的名字 / MCP 调用，同一条代码路径）。</summary>
+        private void PickShaderForOpenRow(string name)
+        {
+            if (_shaderPickRow < 0 || _shaderPickRow >= _shaderMapRows.Count) return;
+            if (_shaderPickTo) _shaderMapRows[_shaderPickRow].To = name;
+            else _shaderMapRows[_shaderPickRow].From = name;
+            _shaderPickRow = -1;
+            CommitShaderRows();
+        }
+
+        /// <summary>把 ME 的 shader 下拉（列表 + 筛选框）搬过来：点名字就填进当前那一侧的按钮。</summary>
+        private void DrawShaderPicker()
+        {
+            ShaderMapRow row = _shaderMapRows[_shaderPickRow];
+            bool pickingTo = _shaderPickTo;
+
+            GUILayout.BeginHorizontal(noOpt);
+            GUILayout.Label(pickingTo ? Loc.T("目标 shader:", "To shader:")
+                                      : Loc.T("源 shader:", "From shader:"),
+                GUILayout.Width(80));
+            _shaderPickFilter = GUILayout.TextField(_shaderPickFilter ?? "", GUILayout.Width(150));
+            if (GUILayout.Button(Loc.T("清筛选", "Clear"), GUILayout.Width(48)))
+            {
+                _shaderPickFilter = "";
+                _shaderFilterKey = null;
+            }
+            if (GUILayout.Button(Loc.T("关闭", "Close"), GUILayout.Width(48)))
+                _shaderPickRow = -1;
+            GUILayout.EndHorizontal();
+
+            List<string> all = ShaderNames();
+            if (all.Count == 0)
+            {
+                GUI.contentColor = new Color(0.7f, 0.7f, 0.7f);
+                GUILayout.Label(Loc.T("MaterialEditor 还没加载完 shader 列表（稍后再展开）",
+                                      "MaterialEditor has not finished loading its shader list yet"), noOpt);
+                GUI.contentColor = Color.white;
+                return;
+            }
+
+            string key = (_shaderPickFilter ?? "") + "\u0001" + all.Count.ToString();
+            if (_shaderFilterKey != key || ReferenceEquals(_shaderFiltered, null))
+            {
+                _shaderFiltered = new List<string>();
+                for (int i = 0; i < all.Count; i++)
+                    if (ShaderNameMatches(all[i], _shaderPickFilter)) _shaderFiltered.Add(all[i]);
+                _shaderFilterKey = key;
+            }
+
+            const int showMax = 200;
+            _shaderPickScroll = GUILayout.BeginScrollView(_shaderPickScroll, GUI.skin.box,
+                GUILayout.Height(120), GUILayout.ExpandWidth(true));
+            int shown = Math.Min(showMax, _shaderFiltered.Count);
+            for (int i = 0; i < shown; i++)
+            {
+                string name = _shaderFiltered[i];
+                bool current = pickingTo ? name == row.To : name == row.From;
+                if (GUILayout.Button(current ? "● " + name : name))
+                {
+                    PickShaderForOpenRow(name);
+                    break;
+                }
+            }
+            if (_shaderFiltered.Count > shown)
+            {
+                GUI.contentColor = new Color(0.7f, 0.7f, 0.7f);
+                GUILayout.Label(Loc.F("…还有 {0} 项，输入上面的筛选缩小范围",
+                                      "…{0} more — narrow it with the filter above",
+                                      _shaderFiltered.Count - shown), noOpt);
+                GUI.contentColor = Color.white;
+            }
+            GUILayout.EndScrollView();
         }
 
         private void DoCapture(ChaControl target, string targetName)
