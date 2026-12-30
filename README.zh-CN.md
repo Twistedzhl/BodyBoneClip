@@ -5,7 +5,7 @@
 **Koikatsu / CharaStudio** 的 BepInEx 插件：把一名角色的*滑块、ABMX 骨骼、颜色、MaterialEditor 数据*存进一个可复用的库，
 再应用到另一名角色 —— 捏人（Maker）与工作室（Studio）都能用。v1.3.0 起界面**完整双语（默认中文，可切英文）**。
 
-![BB Clip 在 CharaStudio 中的中文界面](docs/img/bbclip_zh.png)
+![BB Clip v1.4.3 在 CharaStudio 中的中文界面](docs/img/bbclip_143_hero_zh.jpg)
 
 ---
 

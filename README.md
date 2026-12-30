@@ -4,7 +4,7 @@
 
 A BepInEx plugin for **Koikatsu / CharaStudio** that captures one character's *sliders, ABMX bones, colors and MaterialEditor data* into a reusable library, and applies them to another character — in Maker or in Studio. The whole UI is **bilingual (Chinese / English, Chinese by default)** since v1.3.0.
 
-![BB Clip in CharaStudio — English UI](docs/img/bbclip_en.png)
+![BB Clip v1.4.3 in CharaStudio — English UI](docs/img/bbclip_143_hero_en.jpg)
 
 ---
 
